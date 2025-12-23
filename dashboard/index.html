@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent Status Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #0d1117; color: #c9d1d9; }
+        .phase-card { transition: all 0.3s ease; }
+        .blink { animation: blinker 1.5s linear infinite; }
+        @keyframes blinker { 50% { opacity: 0.5; } }
+    </style>
+</head>
+<body class="h-screen flex flex-col items-center justify-center p-4">
+    <div class="max-w-2xl w-full bg-gray-800 rounded-xl shadow-2xl p-8 border border-gray-700">
+        <h1 class="text-3xl font-bold mb-2 text-white">Research-to-Code Agent</h1>
+        <p class="text-gray-400 mb-6 flex items-center gap-2">
+            Status: <span id="connection-status" class="text-green-400">Monitoring</span>
+        </p>
+
+        <!-- Main Status Display -->
+        <div class="mb-8 text-center p-6 bg-gray-900 rounded-lg border border-gray-600">
+            <h2 id="current-phase" class="text-2xl font-semibold text-blue-400 mb-2">Initializing...</h2>
+            <p id="current-message" class="text-lg text-gray-300">Waiting for agent loop...</p>
+        </div>
+
+        <!-- Progress Bar (Fake or Real) -->
+        <div class="w-full bg-gray-700 rounded-full h-2.5 mb-6">
+            <div id="progress-bar" class="bg-blue-600 h-2.5 rounded-full transition-all duration-500" style="width: 5%"></div>
+        </div>
+
+        <!-- Log Stream -->
+        <div class="bg-black rounded-lg p-4 font-mono text-sm h-64 overflow-y-auto border border-gray-800" id="log-container">
+            <div class="text-gray-500">// System Logs</div>
+        </div>
+    </div>
+
+    <script>
+        const statusUrl = './status.json';
+        let lastTimestamp = 0;
+
+        function updateUI(data) {
+            const phaseEl = document.getElementById('current-phase');
+            const msgEl = document.getElementById('current-message');
+            const logContainer = document.getElementById('log-container');
+            const progBar = document.getElementById('progress-bar');
+
+            phaseEl.innerText = data.phase.toUpperCase();
+            msgEl.innerText = data.message;
+            
+            // Phase styling
+            phaseEl.className = "text-2xl font-semibold mb-2 blink";
+            if (data.phase === "Think") phaseEl.classList.add("text-purple-400");
+            else if (data.phase === "Act") phaseEl.classList.add("text-blue-400");
+            else if (data.phase === "Deploy") phaseEl.classList.add("text-green-400");
+            else if (data.phase === "Error") phaseEl.classList.remove("text-blue-400", "text-purple-400", "text-green-400") || phaseEl.classList.add("text-red-500");
+            
+            if (data.timestamp !== lastTimestamp) {
+                // Add to log
+                const logEntry = document.createElement('div');
+                logEntry.className = "mt-1 text-green-300";
+                logEntry.innerHTML = `<span class="text-gray-500">[${data.time_string}]</span> ${data.phase}: ${data.message}`;
+                logContainer.prepend(logEntry);
+                lastTimestamp = data.timestamp;
+                
+                // Keep log size sane
+                if (logContainer.children.length > 50) logContainer.lastChild.remove();
+            }
+            
+            // Progress logic (Approximate)
+            if (data.phase === 'Discovery') progBar.style.width = '10%';
+            if (data.phase === 'Think') progBar.style.width = '30%';
+            if (data.phase === 'Act') progBar.style.width = '60%';
+            if (data.phase === 'Deploy') progBar.style.width = '90%';
+            if (data.phase === 'Done') {
+                progBar.style.width = '100%';
+                phaseEl.classList.remove("blink");
+                phaseEl.classList.add("text-green-500");
+            }
+        }
+
+        async function pollStatus() {
+            try {
+                // Add timestamp to prevent caching
+                const res = await fetch(statusUrl + '?t=' + new Date().getTime());
+                if (res.ok) {
+                    const data = await res.json();
+                    updateUI(data);
+                    document.getElementById('connection-status').innerText = "Active";
+                    document.getElementById('connection-status').className = "text-green-400";
+                }
+            } catch (e) {
+                console.log("Polling error", e);
+                document.getElementById('connection-status').innerText = "Paused (Check if agent is running)";
+                document.getElementById('connection-status').className = "text-yellow-500";
+            }
+        }
+
+        setInterval(pollStatus, 1000);
+    </script>
+</body>
+</html>

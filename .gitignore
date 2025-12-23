@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.env
+cloud_workspace/
+.gemini/
+.streamlit/
