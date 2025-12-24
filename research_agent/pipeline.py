@@ -22,68 +22,122 @@ class ResearchPipeline:
     def set_user(self, user_name: str):
         self.user_name = user_name
 
-    def generate_proposal(self, paper_content: str, status_reporter=None) -> dict:
+    def run_strategist(self, paper_content: str, user_idea: str = "") -> dict:
         """
-        Phase 1: Strategic Consultation (Interactive)
-        Uses Pro model to generate a development proposal.
+        Phase 1: Strategic Research (The Strategist)
         """
-        logger.info("PIPELINE: Generating Proposal (Phase 1)...")
-        if status_reporter:
-            status_reporter.update("Think", "Analyzing Paper & Drafting Proposal (Gemini Pro)...")
-        elif self.status_reporter:
-            self.status_reporter.update("Think", "Analyzing Paper & Drafting Proposal (Gemini Pro)...")
-            
-        proposal = self.llm.analyze_paper_and_generate_idea(paper_content, status_reporter)
-        return proposal
+        logger.info("PIPELINE: Phase 1 Strategist Started")
+        self.status_reporter.update("Strategist", "Brainstorming with Gemma-3-27b...")
+        
+        # Call LLM Strategist logic
+        return self.llm.run_strategist_persona(paper_content, user_idea, self.status_reporter)
 
-    def build_project(self, spec_markdown: str, project_name: str, status_reporter=None) -> str:
+    def run_assembly_line(self, proposal: dict, status_reporter=None) -> dict:
         """
-        Phase 2: Autonomous Build & Deploy
-        Uses Flash model to generate code, test, and deploy.
+        Phase 2: The 6-Specialist Assembly Line
         """
-        logger.info(f"PIPELINE: Building {project_name} (Phase 2)...")
+        project_name = proposal.get("project_name", "generated_app")
+        spec = proposal.get("spec_markdown", "")
         
-        # 1. Generate Code (Flash)
-        required_files = ["main.py", "requirements.txt", "README.md", "app.py", "test_logic.py"]
+        logger.info(f"PIPELINE: Phase 2 Assembly Line Summary for {project_name}")
         
-        reporter = status_reporter or self.status_reporter
-        if reporter:
-            reporter.update("Act", "Generating Codebase (Gemini Flash)...")
-            
-        files_dict = self.llm.generate_code(spec_markdown, required_files, reporter)
-        
-        if not files_dict:
-            logger.error("PIPELINE: No code generated.")
-            return None
-
-        # 2. Write to Workspace
-        self.janitor.ensure_workspace_dir()
-        self.janitor.cleanup_workspace() # Ensure clean start
-        self.janitor.ensure_workspace_dir()
-
-        for filename, content in files_dict.items():
-            self._write_file(filename, content)
-            
-        # 3. Create Repo & Push
-        if reporter:
-             reporter.update("Deploy", "Pushing to GitHub...")
-             
-        # Instantiate GitOps here
-        self.git_ops = GitOps(self.janitor.workspace_path, project_name, self.github_token, self.user_name if hasattr(self, 'user_name') else "CollaborativeArchitect")
-        
-        existing_url = self.git_ops.create_repo()
-        self.git_ops.init_and_push(commit_message="Initial commit by Collaborative Architect")
-        
-        # 4. Cleanup
-        # self.janitor.cleanup_workspace() 
-        # Leaving workspace for debugging/inspection in interactive mode? 
-        # Directive says "Janitor Protocol: Automatically delete... to protect 10GB".
+        # 1. Clean Workspace
+        self.janitor.ensure_workspace_dir() # Create if missing BEFORE cleanup checks
         self.janitor.cleanup_workspace()
+        self.janitor.ensure_workspace_dir() # Re-create after cleanup
         
-        return existing_url
+        # 2. Call Assembly Line (Sequential)
+        reporter = status_reporter or self.status_reporter
+        if reporter: reporter.update("Assembly", "Mobilizing Specialists...")
+        
+        # Calls the Sequential Chain in LLM Client
+        files = self.llm.run_sequential_assembly(project_name, spec, reporter)
+        
+        # 3. Verify & Repair (Phase 3 Iterative Repair) (v23.1)
+        import ast
+        for filename, content in files.items():
+            if filename.endswith(".py"):
+                try:
+                    ast.parse(content)
+                except SyntaxError as e:
+                    logger.warning(f"PIPELINE: SyntaxError in {filename}. Initiating Repair...")
+                    if reporter: reporter.update("Repair", f"Fixing Syntax Error in {filename}...")
+                    
+                    # Call Repair Loop (Max 2 retries)
+                    for _ in range(2):
+                        try:
+                            content = self.llm.repair_code(content, str(e), reporter)
+                            ast.parse(content) # Check again
+                            files[filename] = content # Update if fixed
+                            logger.info(f"PIPELINE: {filename} repaired successfully.")
+                            break
+                        except SyntaxError as e2:
+                             e = e2 # Update error for next retry
+                        except Exception:
+                             break
 
-    def _write_file(self, filename: str, content: str):
-        path = os.path.join(self.janitor.workspace_path, filename)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
+        # 4. Write Files to Disk
+        for filename, content in files.items():
+            filepath = os.path.join(self.janitor.workspace_path, filename)
+            # Ensure dir exists
+            os.makedirs(os.path.dirname(filepath), exist_ok=True)
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(content)
+        
+        return {"project_name": project_name, "files": files, "workspace": self.janitor.workspace_path}
+
+    def deploy_project(self, build_result: dict, repo_name: str, clean_local: bool = False) -> str:
+        """
+        Phase 4: Deployment
+        """
+        self.status_reporter.update("Deploy", "Initializing Git...")
+        
+        workspace = build_result["workspace"]
+        name = repo_name if repo_name else build_result["project_name"]
+        
+        # Instantiate Gops
+        git_ops = GitOps(workspace, name, self.github_token, self.user_name if hasattr(self, "user_name") else "CollaborativeArchitect")
+        
+        # Init -> Add -> Commit -> Push
+        success = git_ops.init_and_push(commit_message="Verified Assembly-Line Build (v22.0)")
+        
+        if success:
+            url = git_ops.remote_url.replace(f"{self.github_token}@", "") # Clean URL for display
+            
+            if clean_local:
+                 self.status_reporter.update("Janitor", "Auto-cleaning local files...")
+                 self.janitor.cleanup_workspace()
+                 
+            return url
+        return ""
+
+    def refactor_file(self, filename: str, error_message: str) -> bool:
+        """
+        Phase 3: Logic Doctor (Manual Trigger)
+        Reads the broken file, calls repair_code, and overwrites it.
+        Handles MISSING files by asking LLM to create them.
+        """
+        filepath = os.path.join(self.janitor.workspace_path, filename)
+        
+        content = ""
+        if os.path.exists(filepath):
+            with open(filepath, "r", encoding="utf-8") as f:
+                content = f.read()
+            action_verb = "Refactoring"
+        else:
+            logger.warning(f"File {filename} missing. Attempting to generate from error context.")
+            content = "# MISSING FILE"
+            action_verb = "Generating Missing"
+            
+        self.status_reporter.update("Doctor", f"{action_verb} {filename}...")
+        
+        # Call LLM Repair
+        new_content = self.llm.repair_code(content, error_message, self.status_reporter)
+        
+        if new_content:
+             # Ensure dir exists in case it's a new directory
+             os.makedirs(os.path.dirname(filepath), exist_ok=True)
+             with open(filepath, "w", encoding="utf-8") as f:
+                f.write(new_content)
+             return True
+        return False

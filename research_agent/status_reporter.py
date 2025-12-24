@@ -11,16 +11,17 @@ class StatusReporter:
         if not os.path.exists(status_file):
             self.update("Idle", "Agent initialized.")
 
-    def update(self, phase: str, message: str, progress: int = 0):
+    def update(self, phase: str, message: str, tpm_usage: int = 0, tpm_limit: int = 15000):
         """
         Updates the status file with current phase, message, and timestamp.
         """
         data = {
             "phase": phase,
             "message": message,
-            "progress": progress,
             "timestamp": time.time(),
-            "time_string": time.strftime("%H:%M:%S")
+            "time_string": time.strftime("%H:%M:%S"),
+            "tpm_usage": tpm_usage,
+            "tpm_limit": tpm_limit
         }
         try:
             with open(self.status_file, "w", encoding='utf-8') as f:
