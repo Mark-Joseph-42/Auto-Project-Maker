@@ -67,52 +67,71 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # Application Header
-st.title("🏗️ Collaborative Architect")
-st.caption("Directive v8.0 | Free Tier Optimized | Dual Model Engine")
+st.title("🏗️ Collaborative Architect (v22.0)")
+st.caption("The 6-Specialist Assembly Line | Gemma-3-27b Engine")
 
-# Sidebar for User Config
+# Sidebar: Initialization & Resources
 with st.sidebar:
-    st.header("Configuration")
-    username = st.text_input("GitHub Username", value="Mark-Joseph-42")
+    st.header("1. Identity & Config")
+    
+    # helper for "State-less" privacy - default to empty or session state
+    if "gh_user" not in st.session_state: st.session_state.gh_user = ""
+    if "gh_repo" not in st.session_state: st.session_state.gh_repo = ""
+    
+    username = st.text_input("GitHub Username (Required)", value=st.session_state.gh_user, placeholder="e.g. User-name")
+    st.session_state.gh_user = username
+    
+    repo_name = st.text_input("Target Repository (Optional)", value=st.session_state.gh_repo, placeholder="Auto-Generated if blank")
+    st.session_state.gh_repo = repo_name
+    
     st.session_state.pipeline.set_user(username)
+    
+    janitor_active = st.checkbox("Auto-clean local files after push?", value=False, help="Release disk space by deleting workspace after deploy.")
+    st.session_state.janitor_active = janitor_active
     
     st.divider()
     
-    st.subheader("System Status")
-    col1, col2 = st.columns(2)
-    col1.metric("Architect (Gemma)", "Ready", "High RPD")
-    col2.metric("Builder (Gemma)", "Ready", "High RPD")
+    st.header("AI Resource Usage (v23.0)")
+    # Poll status.json for TPM
+    status_data = load_json("status.json", default={"tpm_usage": 0, "tpm_limit": 15000})
+    tpm_usage = status_data.get("tpm_usage", 0)
+    tpm_limit = status_data.get("tpm_limit", 15000)
     
-    if st.button("Deep Reset (Clear All)"):
+    # Calculate progress (clamp to 1.0)
+    progress_val = min(tpm_usage / tpm_limit, 1.0)
+    st.progress(progress_val, text=f"TPM: {tpm_usage} / {tpm_limit}")
+    
+    if tpm_usage > 12000:
+        st.caption("⚠️ Throttling Active: Cooling down...")
+    
+    st.divider()
+    
+    st.header("Researcher's Toolkit")
+    st.markdown("""
+    *   [arXiv.org (CS/Physics)](https://arxiv.org/)
+    *   [Semantic Scholar](https://www.semanticscholar.org/)
+    *   [DOAJ (Open Access)](https://doaj.org/)
+    *   [CORE (Aggregator)](https://core.ac.uk/)
+    *   [BASE Logic](https://www.base-search.net/)
+    """)
+    
+    st.divider()
+    
+    if st.button("Deep Reset (Clear Session)"):
         # Clear Session State
-        st.session_state.proposal = None
-        st.session_state.paper_content = None
+        for key in list(st.session_state.keys()):
+            del st.session_state[key]
         
         # Delete Workspace
         import shutil
-        workspace = st.session_state.pipeline.janitor.workspace_path
+        workspace = st.session_state.get("pipeline").janitor.workspace_path if "pipeline" in st.session_state else "cloud_workspace"
         if os.path.exists(workspace):
             try:
-                # Initial attempt with shutil
                 shutil.rmtree(workspace)
             except Exception:
                 # Windows fallback
                 import subprocess
                 subprocess.run(["rmdir", "/s", "/q", workspace], shell=True)
-        
-        # Clear __pycache__ everywhere
-        try:
-            for root, dirs, files in os.walk("."):
-                for d in dirs:
-                    if d == "__pycache__":
-                        shutil.rmtree(os.path.join(root, d))
-        except Exception as e:
-            logger.warning(f"Failed to clean pycache: {e}")
-
-        # Clear state file if it exists (for persistence feature)
-        if os.path.exists("agent_state.json"):
-            os.remove("agent_state.json")
-            
         st.rerun()
 
 # Main Interface Tabs
@@ -120,53 +139,49 @@ tab_proposal, tab_build = st.tabs(["1. Strategic Consultation", "2. Construction
 
 # --- TAB 1: PROPOSAL ---
 with tab_proposal:
-    st.header("Research Analysis")
+    st.header("Phase 1: Strategic Research (The Strategist)")
     
-    # Input Method
-    input_method = st.radio("Input Source", ["ArXiv Search", "Upload PDF/Text"], horizontal=True)
+    col_a, col_b = st.columns(2)
     
-    if input_method == "ArXiv Search":
-        topic = st.text_input("ArXiv Topic (e.g. cs.AI, cs.RO)", value="cs.AI")
-        if st.button("Search & Analyze"):
-            with st.spinner("🤖 Consultant (Pro) is finding and analyzing papers... (This takes ~30s)"):
-                # 1. Find Paper
-                paper = st.session_state.pipeline.paper_finder.find_latest_paper(topic=topic)
-                st.session_state.paper_content = paper
-                
-                # 2. Generate Proposal
-                if paper:
-                    proposal = st.session_state.pipeline.generate_proposal(paper)
-                    st.session_state.proposal = proposal
-                else:
-                    st.error("No papers found!")
+    with col_a:
+        st.subheader("A. Research Source")
+        uploaded_file = st.file_uploader("Upload Paper (PDF/TeX/TXT)", type=["txt", "md", "pdf", "tex"])
+        
+    with col_b:
+        st.subheader("B. User Vision (Branching)")
+        user_idea = st.text_area("Your Idea (Optional)", height=150, placeholder="If empty, I will generate 10 proposals from the paper.\nIf filled, I will build YOUR idea based on the paper.")
     
-    else:
-        uploaded_file = st.file_uploader("Upload Research Paper", type=["txt", "md", "pdf", "tex"])
-        if uploaded_file and st.button("Analyze Upload"):
-            with st.spinner("🤖 Consultant (Pro) is reading..."):
+    if st.button("Analyze & Formulate Strategy"):
+        if not uploaded_file:
+            st.warning("Please upload a paper to proceed.")
+        else:
+            with st.spinner("🤖 Agent 1 (Strategist) is formulating the plan..."):
+                # Extract Text
                 content = ""
-                
                 if uploaded_file.name.endswith(".pdf"):
                     try:
                         import pypdf
                         reader = pypdf.PdfReader(uploaded_file)
                         for page in reader.pages:
                             content += page.extract_text() + "\n"
-                    except ImportError:
-                         st.error("pypdf not installed. Please install it to read PDFs.")
-                    except Exception as e:
-                         st.error(f"Failed to read PDF: {e}")
+                    except: st.error("Install pypdf!")
                 else:
-                    # Text based files (md, txt, tex)
                     content = uploaded_file.read().decode("utf-8")
                 
                 if content:
                     st.session_state.paper_content = content
-                    result = st.session_state.pipeline.generate_proposal(content)
-                    if "proposals" in result and result["proposals"]:
+                    # Pass both content and user_idea to pipeline
+                    result = st.session_state.pipeline.run_strategist(content, user_idea)
+                    
+                    if "proposals" in result:
                         st.session_state.proposals = result["proposals"]
+                        st.toast("Strategist: 10 Proposals Generated", icon="🧠")
+                    elif "strategic_plan" in result:
+                        st.session_state.proposals = [result["strategic_plan"]] # Treat as single selected proposal
+                        st.session_state.selected_proposal = result["strategic_plan"] # Auto-select for next phase
+                        st.toast("Strategist: User Plan Formulated", icon="🎯")
                     else:
-                        st.error("Failed to generate proposals.")
+                        st.error("Strategist failed to generate output.")
 
     # Display Proposals Carousel
     if "proposals" in st.session_state and st.session_state.proposals:
@@ -191,7 +206,7 @@ with tab_proposal:
         
     # --- TAB 2: BUILD ---
 with tab_build:
-    st.header("Autonomous Construction")
+    st.header("Phase 2 & 3: Assembly Line & Verification")
     
     if "selected_proposal" not in st.session_state:
         st.warning("⚠️ Please select a proposal in Tab 1 first.")
@@ -199,35 +214,105 @@ with tab_build:
         proposal = st.session_state.selected_proposal
         proj_name = proposal.get("project_name", "new_project")
         
-        # Allow edit name
-        final_proj_name = st.text_input("Project Name", value=proj_name)
+        # Display Plan
+        st.subheader(f"Building: {proj_name}")
+        with st.expander("View Blueprint", expanded=False):
+            st.markdown(proposal.get("spec_markdown", "No Spec"))
         
-        st.write(f"Ready to build **{final_proj_name}** using **Gemma-3-27b**.")
+        col_build, col_verify = st.columns(2)
         
-        if st.button("🚀 Approve & Build Project", type="primary"):
-            status_container = st.empty()
-            
-            # Simple Status Reporter Adapter for Streamlit
-            class StreamlitReporter:
-                def update(self, phase, message, progress=0):
-                    status_container.info(f"**[{phase}]** {message}")
-            
-            reporter = StreamlitReporter()
-            
-            with st.spinner("👷 Builder (Gemma-3-27b) is working..."):
-                try:
-                    repo_url = st.session_state.pipeline.build_project(
-                        proposal["spec_markdown"],
-                        final_proj_name,
-                        status_reporter=reporter
-                    )
-                    
-                    if repo_url:
-                        st.balloons()
-                        st.success(f"Deployed successfully!")
-                        st.markdown(f"### [View on GitHub]({repo_url})")
-                    else:
-                        st.error("Build failed. Check logs.")
+        with col_build:
+            if st.button("🚀 Start Assembly Line", type="primary"):
+                status_container = st.empty()
+                
+                # Adapter
+                class StreamlitReporter:
+                    def update(self, phase, message, tpm_usage=0, tpm_limit=15000):
+                        status_container.info(f"**[{phase}]** {message} (TPM: {tpm_usage})")
+                
+                reporter = StreamlitReporter()
+                
+                with st.spinner("Factory Active: 6-Specialist Chain running..."):
+                    try:
+                        # Modified pipeline call (v22.0)
+                        # Phase 2: Build
+                        build_result = st.session_state.pipeline.run_assembly_line(
+                            proposal, 
+                            status_reporter=reporter
+                        )
+                        st.session_state.build_result = build_result
+                        st.success("Assembly Complete! Project Built locally.")
                         
-                except Exception as e:
-                    st.error(f"Critical Failure: {e}")
+                        # Phase 3: Launch Sandbox
+                        st.toast("Launching Visual Sandbox...", icon="🧪")
+                        # Launch app.py in background on port 8502
+                        workspace = st.session_state.pipeline.janitor.workspace_path
+                        app_path = os.path.join(workspace, "app.py")
+                        
+                        import subprocess
+                        # Kill existing 8502 if any (simple approach) or rely on streamlit re-run
+                        # For now, just try to launch
+                        # python -m streamlit run cloud_workspace/app.py --server.port 8502
+                        if os.path.exists(app_path):
+                            # LOGIC DOCTOR: Capture stderr to file
+                            err_log = open("sandbox_error.log", "w")
+                            subprocess.Popen(
+                                ["python", "-m", "streamlit", "run", app_path, "--server.port", "8502", "--server.headless", "true"],
+                                cwd=workspace,
+                                stderr=err_log
+                            )
+                            st.session_state.sandbox_active = True
+                        
+                    except Exception as e:
+                        st.error(f"Assembly Failure: {e}")
+
+        # Logic Doctor: Runtime Diagnostics (v24.0)
+        if st.session_state.get("sandbox_active"):
+            st.divider()
+            st.subheader("🚑 Logic Doctor (Runtime)")
+            
+            if os.path.exists("sandbox_error.log"):
+                with open("sandbox_error.log", "r") as f:
+                    log_content = f.read()
+                
+                # Simple heuristic: Look for Traceback
+                if "Traceback" in log_content:
+                    st.error("Runtime Error Detected in Sandbox!")
+                    st.code(log_content[-1000:], language="bash") # Show last 1000 chars
+                    
+                    # Manual Refactor Trigger
+                    col_doc_1, col_doc_2 = st.columns(2)
+                    target_file = col_doc_1.text_input("Target File to Fix", value="engine.py")
+                    
+                    if col_doc_2.button("💊 Auto-Refactor (Fix Bug)"):
+                        with st.spinner("Logic Doctor: Healing Code..."):
+                            success = st.session_state.pipeline.refactor_file(target_file, log_content[-2000:])
+                            if success:
+                                st.success(f"Successfully patched {target_file}. Restarting Sandbox...")
+                                st.session_state.sandbox_active = False # Reset state to force manual restart or auto-reload if we implemented that
+                            else:
+                                st.error("Refactor failed.")
+                else:
+                    st.success("Sandbox running smoothly (No Traceback detected).")
+        # Verification & Deploy
+        if "build_result" in st.session_state:
+            st.divider()
+            st.subheader("Phase 3: Visual Sandbox")
+            st.markdown(f"**Live Preview**: [http://localhost:8502](http://localhost:8502) (Wait ~5s to load)")
+            
+            st.info("👇 Manual Verification Required")
+            
+            if st.button("✅ Verified: Deploy to GitHub"):
+                 # Phase 4: Deploy
+                 with st.spinner("Janitor: Deploying & Cleaning..."):
+                     repo_url = st.session_state.pipeline.deploy_project(
+                         st.session_state.build_result, 
+                         st.session_state.gh_repo,
+                         clean_local = st.session_state.janitor_active
+                     )
+                     if repo_url:
+                         st.balloons()
+                         st.success("Deployed Successfully!")
+                         st.markdown(f"### [View on GitHub]({repo_url})")
+                     else:
+                         st.error("Deployment failed.")
