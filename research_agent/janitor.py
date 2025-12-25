@@ -72,11 +72,33 @@ class Janitor:
             import time
             import subprocess
             
-            # 1. Force kill git processes
+            # 1. Force kill git, streamlit and any processes locking the workspace
             try:
                 subprocess.run(["taskkill", "/F", "/IM", "git.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except Exception:
-                pass
+                
+                # Search for any process using the workspace path
+                abs_workspace = os.path.abspath(self.workspace_path).lower()
+                for proc in psutil.process_iter(['pid', 'name', 'open_files', 'cmdline']):
+                    try:
+                        # Check cmdline for streamlit
+                        cmdline = proc.info.get('cmdline')
+                        if cmdline and "streamlit" in " ".join(cmdline).lower():
+                             logger.info(f"JANITOR: Terminating streamlit process: {proc.info['pid']}")
+                             proc.kill()
+                             continue
+                        
+                        # Check open files for locks
+                        open_files = proc.info.get('open_files')
+                        if open_files:
+                            for f in open_files:
+                                if f.path.lower().startswith(abs_workspace):
+                                    logger.info(f"JANITOR: Killing process {proc.info['pid']} ({proc.info['name']}) locking {f.path}")
+                                    proc.kill()
+                                    break
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, Exception):
+                        pass
+            except Exception as e:
+                logger.warning(f"JANITOR: Lock detection failed: {e}")
             
             # 2. Python-level GC to release internal handles
             import gc

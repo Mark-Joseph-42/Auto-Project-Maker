@@ -7,6 +7,7 @@ from research_agent.llm_client import LLMClient
 from research_agent.github_ops import GitOps
 from research_agent.paper_finder import PaperFinder
 from research_agent.status_reporter import StatusReporter
+from research_agent.conductor import Conductor
 
 logger = logging.getLogger(__name__)
 
@@ -19,71 +20,193 @@ class ResearchPipeline:
         self.paper_finder = PaperFinder()
         self.status_reporter = StatusReporter()
         
-    def set_user(self, user_name: str):
+        # Directive v25.0: Conductor Engine
+        self.conductor = Conductor(os.path.abspath(".")) # Root of agent
+        
+    def set_user(self, user_name: str, repo_name: str = ""):
         self.user_name = user_name
+        self.repo_name = repo_name
+        # /conductor:setup
+        self.conductor.setup(user_name, repo_name)
 
-    def generate_proposal(self, paper_content: str, status_reporter=None) -> dict:
+    def run_strategist(self, paper_content: str, user_idea: str = "") -> dict:
         """
-        Phase 1: Strategic Consultation (Interactive)
-        Uses Pro model to generate a development proposal.
+        Phase 1: Strategic Research (The Strategist)
         """
-        logger.info("PIPELINE: Generating Proposal (Phase 1)...")
-        if status_reporter:
-            status_reporter.update("Think", "Analyzing Paper & Drafting Proposal (Gemini Pro)...")
-        elif self.status_reporter:
-            self.status_reporter.update("Think", "Analyzing Paper & Drafting Proposal (Gemini Pro)...")
-            
-        proposal = self.llm.analyze_paper_and_generate_idea(paper_content, status_reporter)
-        return proposal
-
-    def build_project(self, spec_markdown: str, project_name: str, status_reporter=None) -> str:
-        """
-        Phase 2: Autonomous Build & Deploy
-        Uses Flash model to generate code, test, and deploy.
-        """
-        logger.info(f"PIPELINE: Building {project_name} (Phase 2)...")
+        logger.info("PIPELINE: Phase 1 Strategist Started")
+        self.status_reporter.update("Strategist", "Brainstorming with Gemma-3-27b...")
         
-        # 1. Generate Code (Flash)
-        required_files = ["main.py", "requirements.txt", "README.md", "app.py", "test_logic.py"]
+        # /conductor:updateContext (Source Material)
+        self.conductor.update_context("product.md", f"# Source Material\n\n{paper_content[:50000]}")
         
-        reporter = status_reporter or self.status_reporter
-        if reporter:
-            reporter.update("Act", "Generating Codebase (Gemini Flash)...")
-            
-        files_dict = self.llm.generate_code(spec_markdown, required_files, reporter)
+        # Call LLM Strategist logic
+        result = self.llm.run_strategist_persona(paper_content, user_idea, self.status_reporter)
         
-        if not files_dict:
-            logger.error("PIPELINE: No code generated.")
-            return None
-
-        # 2. Write to Workspace
-        self.janitor.ensure_workspace_dir()
-        self.janitor.cleanup_workspace() # Ensure clean start
-        self.janitor.ensure_workspace_dir()
-
-        for filename, content in files_dict.items():
-            self._write_file(filename, content)
-            
-        # 3. Create Repo & Push
-        if reporter:
-             reporter.update("Deploy", "Pushing to GitHub...")
+        # /conductor:newTrack
+        if "strategic_plan" in result:
+             plan = result["strategic_plan"]
+             track_id = self.conductor.new_track(plan.get("project_name", "unnamed"))
+             self.conductor.write_track_file(track_id, "spec.md", plan.get("spec_markdown", ""))
+             self.conductor.update_track_status(track_id, "strategist", "complete")
+             result["track_id"] = track_id # Pass ID along
              
-        # Instantiate GitOps here
-        self.git_ops = GitOps(self.janitor.workspace_path, project_name, self.github_token, self.user_name if hasattr(self, 'user_name') else "CollaborativeArchitect")
-        
-        existing_url = self.git_ops.create_repo()
-        self.git_ops.init_and_push(commit_message="Initial commit by Collaborative Architect")
-        
-        # 4. Cleanup
-        # self.janitor.cleanup_workspace() 
-        # Leaving workspace for debugging/inspection in interactive mode? 
-        # Directive says "Janitor Protocol: Automatically delete... to protect 10GB".
-        self.janitor.cleanup_workspace()
-        
-        return existing_url
+        return result
 
-    def _write_file(self, filename: str, content: str):
-        path = os.path.join(self.janitor.workspace_path, filename)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
+    def run_assembly_line(self, proposal: dict, status_reporter=None) -> dict:
+        """
+        Phase 2: The 6-Specialist Assembly Line
+        """
+        project_name = proposal.get("project_name", "generated_app")
+        spec = proposal.get("spec_markdown", "")
+        track_id = proposal.get("track_id", self.conductor.get_active_track())
+        
+        logger.info(f"PIPELINE: Phase 2 Assembly Line Summary for {project_name}")
+        
+        if track_id:
+            self.conductor.update_track_status(track_id, "assembly", "in_progress")
+        
+        # 1. Ensure Workspace
+        self.janitor.ensure_workspace_dir()
+        
+        # 2. Call Assembly Line (Sequential)
+        reporter = status_reporter or self.status_reporter
+        if reporter: reporter.update("Assembly", "Mobilizing Specialists...")
+        
+        # Calls the Sequential Chain in LLM Client
+        files = self.llm.run_sequential_assembly(project_name, spec, reporter)
+        
+        # Conductor: Persist Plan & Tech Stack
+        if track_id:
+             self.conductor.write_track_file(track_id, "tech-stack.md", "Generated by Assembly Line")
+             self.conductor.write_track_file(track_id, "plan.md", "Assembly Complete")
+             
+        # 3. Verify & Repair (Phase 3 Iterative Repair) (v23.1)
+        import ast
+        import re
+        for filename, content in files.items():
+            if filename.endswith(".py"):
+                try:
+                    ast.parse(content)
+                except SyntaxError as e:
+                    logger.warning(f"PIPELINE: SyntaxError in {filename}. Initiating Repair...")
+                    if reporter: reporter.update("Repair", f"Fixing Syntax Error in {filename}...")
+                    
+                    # Call Repair Loop (Max 2 retries)
+                    for _ in range(2):
+                        try:
+                            content = self.llm.repair_code(content, str(e), reporter)
+                            ast.parse(content) # Check again
+                            files[filename] = content # Update if fixed
+                            logger.info(f"PIPELINE: {filename} repaired successfully.")
+                            break
+                        except SyntaxError as e2:
+                             e = e2 # Update error for next retry
+                        except Exception:
+                             break
+        
+        # 3.5 IMPORT SYNC (v26.0) - Run AFTER syntax repairs
+        if "engine.py" in files and "app.py" in files:
+            logger.info("PIPELINE: Starting Import Sync...")
+            if reporter: reporter.update("Sync", "Synchronizing imports with engine.py...")
+            
+            engine_code = files["engine.py"]
+            app_code = files["app.py"]
+            
+            # Parse engine exports
+            engine_exports = set()
+            try:
+                tree = ast.parse(engine_code)
+                for node in ast.iter_child_nodes(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                        engine_exports.add(node.name)
+                logger.info(f"PIPELINE: Found engine exports: {engine_exports}")
+            except SyntaxError as e:
+                logger.warning(f"PIPELINE: engine.py still has syntax errors, cannot sync imports: {e}")
+            
+            if engine_exports:
+                # Rewrite the import line in app.py
+                new_import = f"from engine import {', '.join(sorted(engine_exports))}"
+                fixed_app = re.sub(r'^from engine import .+$', new_import, app_code, flags=re.MULTILINE)
+                
+                if fixed_app != app_code:
+                    logger.info(f"PIPELINE: Rewrote import line to: {new_import}")
+                    files["app.py"] = fixed_app
+                else:
+                    logger.warning("PIPELINE: Import line regex did not match anything in app.py")
+        else:
+            logger.warning(f"PIPELINE: Skipping import sync. engine.py in files: {'engine.py' in files}, app.py in files: {'app.py' in files}")
+
+        # 4. Write Files to Disk
+        for filename, content in files.items():
+            filepath = os.path.join(self.janitor.workspace_path, filename)
+            # Ensure dir exists
+            os.makedirs(os.path.dirname(filepath), exist_ok=True)
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(content)
+        
+        if track_id:
+            self.conductor.update_track_status(track_id, "assembly", "complete")
+            
+        return {"project_name": project_name, "files": files, "workspace": self.janitor.workspace_path, "track_id": track_id}
+
+    def deploy_project(self, build_result: dict, repo_name: str, clean_local: bool = False, branch_name: str = "main") -> str:
+        """
+        Phase 4: Deployment
+        """
+        self.status_reporter.update("Deploy", f"Initializing Git (branch: {branch_name})...")
+        
+        workspace = build_result["workspace"]
+        name = repo_name if repo_name else build_result["project_name"]
+        
+        # Instantiate Gops
+        git_ops = GitOps(
+            workspace, 
+            name, 
+            self.github_token, 
+            self.user_name if hasattr(self, "user_name") else "CollaborativeArchitect",
+            branch_name=branch_name
+        )
+        
+        # Init -> Add -> Commit -> Push
+        success = git_ops.init_and_push(commit_message="Verified Assembly-Line Build (v25.0)")
+        
+        if success:
+            url = git_ops.remote_url.replace(f"{self.github_token}@", "") # Clean URL for display
+            
+            if clean_local:
+                 self.status_reporter.update("Janitor", "Auto-cleaning local files...")
+                 self.janitor.cleanup_workspace()
+                 
+            return url
+        return ""
+
+    def refactor_file(self, filename: str, error_message: str) -> bool:
+        """
+        Phase 3: Logic Doctor (Manual Trigger)
+        Reads the broken file, calls repair_code, and overwrites it.
+        Handles MISSING files by asking LLM to create them.
+        """
+        filepath = os.path.join(self.janitor.workspace_path, filename)
+        
+        content = ""
+        if os.path.exists(filepath):
+            with open(filepath, "r", encoding="utf-8") as f:
+                content = f.read()
+            action_verb = "Refactoring"
+        else:
+            logger.warning(f"File {filename} missing. Attempting to generate from error context.")
+            content = "# MISSING FILE"
+            action_verb = "Generating Missing"
+            
+        self.status_reporter.update("Doctor", f"{action_verb} {filename}...")
+        
+        # Call LLM Repair
+        new_content = self.llm.repair_code(content, error_message, self.status_reporter)
+        
+        if new_content:
+             # Ensure dir exists in case it's a new directory
+             os.makedirs(os.path.dirname(filepath), exist_ok=True)
+             with open(filepath, "w", encoding="utf-8") as f:
+                f.write(new_content)
+             return True
+        return False

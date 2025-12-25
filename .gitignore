@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
 .env
+.conductor/
+*.log
+dashboard/status.json
 cloud_workspace/
 .gemini/
 .streamlit/

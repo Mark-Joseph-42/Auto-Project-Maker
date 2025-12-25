@@ -1,11 +1,104 @@
 import os
 import logging
+import warnings
+# Suppress the end-of-support warning from google.generativeai
+warnings.filterwarnings("ignore", category=FutureWarning, module="google.generativeai")
 import google.generativeai as genai
 import time
 import json
 from google.api_core import retry
 
 logger = logging.getLogger(__name__)
+
+# Utility functions injected per Directive v18.0
+def load_json(path):
+    if not os.path.exists(path): return {}
+    with open(path, 'r') as f: return json.load(f)
+
+def save_json(path, data):
+    with open(path, 'w') as f: json.dump(data, f, indent=4)
+
+def extract_exports(code: str) -> str:
+    """Extracts actual function and class definitions from code using AST."""
+    import ast
+    try:
+        tree = ast.parse(code)
+        exports = []
+        for node in ast.iter_child_nodes(tree):
+            if isinstance(node, ast.FunctionDef):
+                exports.append(f"- function: {node.name}")
+            elif isinstance(node, ast.ClassDef):
+                exports.append(f"- class: {node.name}")
+        return "\n".join(exports) if exports else "No definitions found."
+    except Exception:
+        return "Error parsing exports."
+
+def validate_imports(files: dict) -> list:
+    """Checks for import mismatches between app.py and engine.py."""
+    import ast
+    errors = []
+    engine_code = files.get("engine.py", "")
+    app_code = files.get("app.py", "")
+    
+    if not engine_code or not app_code: return []
+
+    # Get exports from engine.py
+    engine_exports = set()
+    try:
+        tree = ast.parse(engine_code)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) or isinstance(node, ast.ClassDef):
+                engine_exports.add(node.name)
+    except SyntaxError: pass
+
+    # Get imports from app.py
+    try:
+        tree = ast.parse(app_code)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "engine":
+                for alias in node.names:
+                    if alias.name not in engine_exports:
+                        errors.append(f"app.py imports '{alias.name}' but engine.py does not define it.")
+    except SyntaxError: pass
+
+    return errors
+
+class TokenRateLimiter:
+    """
+    Manages the 15,000 TPM limit for Gemma-2.5/3 on Free Tier.
+    Uses a rolling window or simple leaky bucket approximation.
+    """
+    def __init__(self, limit=14000): # Safety buffer below 15k
+        self.limit = limit
+        self.tokens_used = 0
+        self.window_start = time.time()
+
+    def check_and_wait(self, estimated_tokens: int, status_reporter=None):
+        current_time = time.time()
+        elapsed = current_time - self.window_start
+        
+        # Reset window if minute passed
+        if elapsed > 60:
+            self.tokens_used = 0
+            self.window_start = current_time
+            elapsed = 0
+            
+        # Check if addition would exceed limit
+        if self.tokens_used + estimated_tokens > self.limit:
+            wait_time = 61 - elapsed
+            msg = f"TPM Limit Reached ({self.tokens_used}/{self.limit}). Cooling down for {wait_time:.1f}s..."
+            logger.warning(msg)
+            if status_reporter:
+                status_reporter.update("Throttled", msg, self.tokens_used, self.limit)
+            
+            time.sleep(wait_time)
+            
+            # Reset after wait
+            self.tokens_used = 0
+            self.window_start = time.time()
+            
+    def add_usage(self, token_count: int):
+        self.tokens_used += token_count
 
 class LLMClient:
     def __init__(self, api_key: str = None):
@@ -16,18 +109,21 @@ class LLMClient:
         genai.configure(api_key=self.api_key)
         
         # Directive v18.0 Configuration (Atomic Construction Engine)
-        # Unified Model Strategy: Gemma-3-27b-it for ALL phases to exploit 14,400 RPD.
         self.pro_model = genai.GenerativeModel('gemma-3-27b-it') 
         self.flash_model = genai.GenerativeModel('gemma-3-27b-it')
+        self.limiter = TokenRateLimiter()
 
-    def generate_content(self, prompt: str, model_type: str = "flash", status_reporter=None) -> str:
+    def generate_content(self, prompt: str, model_type: str = "flash", status_reporter=None, est_tokens: int = 1000) -> str:
         """
-        Generates content using the specified model type ('pro' or 'flash').
-        Handles rate limits according to tier constraints.
+        Generates content using the specified model type.
+        Tracks TPM and waits if necessary.
         """
+        # 1. Rate Limit Check
+        self.limiter.check_and_wait(est_tokens, status_reporter)
+        
         if model_type == "pro":
             model = self.pro_model
-            retry_delay = 2 # Directive v18.0: Gemma has high RPD, no massive delay needed
+            retry_delay = 2 
             label = "Architect (Gemma-3-27b)"
         else:
             model = self.flash_model
@@ -39,135 +135,306 @@ class LLMClient:
         for attempt in range(max_retries):
             try:
                 if status_reporter:
-                    status_reporter.update("Think", f"[{label}] Querying Gemini (Attempt {attempt+1})...")
+                    status_reporter.update("Think", f"[{label}] Querying Gemini...", self.limiter.tokens_used, self.limiter.limit)
                     
                 response = model.generate_content(prompt)
+                
+                # Update usage (approximate characters / 4)
+                # Better: usage_metadata if available, but response.text access is easier
+                usage = len(prompt) // 4 + len(response.text) // 4
+                self.limiter.add_usage(usage)
+                
                 return response.text
                 
             except Exception as e:
                 error_str = str(e)
-                # Check for 429 or ResourceExhausted (common in Free Tier)
                 if "429" in error_str or "ResourceExhausted" in error_str or "quota" in error_str.lower():
                     logger.warning(f"[{label}] Quota exceeded. Waiting {retry_delay}s...")
                     if status_reporter:
-                        status_reporter.update("Wait", f"[{label}] Cooling down {retry_delay}s...")
-                    
+                        status_reporter.update("Wait", f"[{label}] Cooling down {retry_delay}s...", self.limiter.tokens_used, self.limiter.limit)
                     time.sleep(retry_delay)
-                    # For v14.0, fixed delays are preferred over exponential for the Architect
-                    # retry_delay *= 1.5 
                 else:
-                    # Non-retryable error or unknown
                     logger.error(f"Gemini API Error: {e}")
                     raise e
         
         raise Exception("Max retries exceeded for Gemini API.")
 
-    def analyze_paper_and_generate_idea(self, paper_text: str, status_reporter=None) -> dict:
+    # v22.0 Logic
+    def run_strategist_persona(self, paper_text: str, user_idea: str, status_reporter=None) -> dict:
         """
-        Phase 1: Analysis
+        Phase 1: The Strategist
         """
-        prompt = f"""
-        You are The Architect (Senior Staff Product Engineer).
-        Analyze the following research paper text and generate a "CLUSTER OF 10 PROPOSALS".
+        # Ensure we don't blow the limit on the first call
+        self.limiter.check_and_wait(8000, status_reporter)
         
-        PAPER TEXT:
-        {paper_text[:50000]} 
-        
-        REQUIRED OUTPUT:
-        Generate a JSON Array containing 10 distinct software project proposals.
-        
-        CRITICAL INSTRUCTION: EQUAL DEPTH
-        - Do NOT make the first idea detailed and the rest brief.
-        - Every single proposal must have a comprehensive, multi-sentence explanation for 'high_level_logic' and 'roadmap'.
-        - Treat proposal #10 with the same importance as proposal #1.
-        
-        Each proposal object must have:
-        - "project_name": snake_case_name
-        - "user_story": One sentence goal.
-        - "use_case": Technical domain (Financial, Health, etc).
-        - "high_level_logic": Core algorithm description (Active voice, technical detail).
-        - "swot_analysis": Brief SWOT.
-        - "roadmap": Implementation steps.
-        - "spec_markdown": A full markdown spec ready for the Builder.
-        
-        OUTPUT FORMAT:
-        Return ONLY valid JSON.
-        [
+        if user_idea and user_idea.strip():
+            prompt = f"""
+            You are The Strategist (Agent 1).
+            
+            MISSION:
+            Formulate a detailed Strategic Plan based on the provided SOURCE MATERIAL and the USER VISION.
+            The plan must bridge the gap between academic research and a practical, interactive application.
+            
+            SOURCE MATERIAL:
+            {paper_text[:40000]}
+            
+            USER VISION:
+            "{user_idea}"
+            
+            CONSTRAINTS:
+            - The project must be built using Python.
+            - The UI must use Streamlit (app.py).
+            - Core logic should be in engine.py and data_loader.py.
+            - Ensure the tech stack is precisely matching the research requirements (e.g. specific ML libraries).
+            
+            OUTPUT (Strict JSON):
             {{
-                "project_name": "...",
-                ...
-            }},
-            ...
-        ]
-        """
-        response_text = self.generate_content(prompt, model_type="pro", status_reporter=status_reporter)
-        
-        # Clean markdown code blocks if present
-        clean_text = response_text.replace("```json", "").replace("```", "").strip()
-        
+                "project_name": "snake_case_name",
+                "user_story": "As a [role], I want to [action] so that [benefit].",
+                "use_case": "A detailed description of the real-world application of this research.",
+                "tech_stack": "List of core libraries and reasons for choosing them.",
+                "spec_markdown": "# [Project Name]\\n\\n## Overview\\n[Description]\\n\\n## Functional Requirements\\n- Feature 1\\n- Feature 2\\n\\n## Technical Architecture\\n- Backend: logic in engine.py\\n- Frontend: UI in app.py\\n\\n## Data Pipeline\\n[How data is loaded and processed]"
+            }}
+            """
+            key = "strategic_plan"
+        else:
+            prompt = f"""
+            You are The Strategist (Agent 1).
+            
+            MISSION:
+            Analyze the provided research paper and generate 10 distinct, high-fidelity project proposals.
+            Each proposal should explore a different practical application of the research findings.
+            
+            PAPER:
+            {paper_text[:40000]}
+            
+            OUTPUT (Strict JSON Array):
+            [
+                {{
+                    "project_name": "Unique Name",
+                    "user_story": "...",
+                    "use_case": "...",
+                    "high_level_logic": "Brief logic description.",
+                    "spec_markdown": "Brief 3-4 sentence outline only." 
+                }},
+                ... (total 10)
+            ]
+            
+            CRITICAL: Keep 'spec_markdown' VERY CONCISE (max 100 words) for each proposal to fit within token limits.
+            """
+            key = "proposals"
+
+        response = self.generate_content(prompt, model_type="pro", status_reporter=status_reporter, est_tokens=8000)
         try:
-            proposals = json.loads(clean_text)
-            if isinstance(proposals, list):
-                return {"proposals": proposals}
+            # Surgical JSON extraction
+            content = response.strip()
+            
+            # Find the start and end of the JSON structure
+            first_brace = content.find('{')
+            first_bracket = content.find('[')
+            
+            start_idx = -1
+            if first_brace != -1 and (first_bracket == -1 or first_brace < first_bracket):
+                start_idx = first_brace
+                end_idx = content.rfind('}') + 1
+            elif first_bracket != -1:
+                start_idx = first_bracket
+                end_idx = content.rfind(']') + 1
+            
+            if start_idx != -1 and end_idx != 0:
+                clean = content[start_idx:end_idx]
             else:
-                return {"proposals": [proposals]} # Handle single object case
-        except json.JSONDecodeError:
-            logger.error("Failed to parse JSON Cluster. Returning raw text wrapper.")
-            return {"proposals": [], "raw_text": response_text}
+                clean = content # Fallback
+                
+            try:
+                data = json.loads(clean)
+            except json.JSONDecodeError as e:
+                # If it looks like it was truncated at the end, try to close it
+                if "Expecting value" in str(e) or "Unterminated" in str(e):
+                    logger.warning("Strategist: JSON truncated. Attempting recovery...")
+                    if key == "proposals":
+                        # Try to find the last complete object in the array
+                        last_obj_end = clean.rfind('}')
+                        if last_obj_end != -1:
+                            clean = clean[:last_obj_end+1] + ']'
+                            data = json.loads(clean)
+                        else: raise e
+                    else:
+                        # Try to close the object
+                        clean += '"": ""}' # Dummy pair to close
+                        data = json.loads(clean)
+                else: raise e
+                
+            return {key: data}
+        except Exception as e:
+            logger.error(f"Strategist JSON Fail: {e}. Response was: {response[:1000]}")
+            return {}
 
-    def generate_code(self, spec: str, file_list: list, status_reporter=None) -> dict:
+    def run_sequential_assembly(self, project_name: str, spec: str, status_reporter=None) -> dict:
         """
-        Phase 2: Coding
-        Generates code for specified files based on the spec.
-        Returns a dict: {filename: code_content}
+        Phase 2: Sequential Assembly Line (Checkpoint-Enabled)
+        Breaks the build into smaller chunks to respect TPM limits.
         """
-
-        prompt = f"""
-        You are The Builder (Gemma-3-27b-it, Expert Research Engineer).
-        Based on the following Project Specification, write the full code for the files.
-        
-        REFERENCE-FIRST DIRECTIVE:
-        1. Every major function MUST include a comment string citing the specific section/formula from the paper it implements.
-           Example: # Implements Equation 3 from Section 4.2
-        2. Strictly follow the logic specs provided.
-        
-        SPECIFICATION:
-        {spec}
-        
-        REQUIRED FILES:
-        {', '.join(file_list)}
-        
-        CRITICAL DEPENDENCY RULES:
-        1. In `requirements.txt`, you MUST pin:
-           - protobuf==4.25.3
-           - mediapipe==0.10.14
-        2. Ensure python 3.12 compatibility.
-        
-        OUTPUT FORMAT: (XML)
-        <file name="filename.ext">
-        ... content ...
-        </file>
-        """
-        
-        response_text = self.generate_content(prompt, model_type="flash", status_reporter=status_reporter)
-        
-        # Parse XML-like structure using Regex
-        import re
         files = {}
-        # Match <file name="..."> content </file>
-        # flags=re.DOTALL matches newlines in content
-        pattern = re.compile(r'<file name="([^"]+)">\s*(.*?)\s*</file>', re.DOTALL)
         
-        matches = pattern.findall(response_text)
+        import re
+        def parse_files(text):
+            # Regex to find <file name="...">content</file>
+            matches = re.findall(r'<file name="([^"]+)">\s*(.*?)\s*</file>', text, re.DOTALL)
+            cleaned_files = {}
+            for name, content in matches:
+                # v23.1 Fix: Strip CDATA artifacts if present
+                content = content.replace("<![CDATA[", "").replace("]]>", "")
+                cleaned_files[name] = content.strip()
+            return cleaned_files
+
+        # Step 1: Architect & Integrator (Structure, Reqs, Readme, Main)
+        # Low token cost ~2k in, ~2k out
+        if status_reporter: status_reporter.update("Architect", "Defining structure & dependencies...", self.limiter.tokens_used, self.limiter.limit)
         
-        if not matches:
-             logger.error("Failed to parse file blocks from LLM. Raw output follows:")
-             logger.error(response_text)
-             # Fallback: try to find markdown blocks if XML failed?
-             # For now, return empty dict or try to help debug
-             return files
-             
-        for filename, content in matches:
-            files[filename] = content.strip()
+        prompt_1 = f"""
+        ROLE: Architect & Integrator.
+        PROJECT: {project_name}
+        SPEC: {spec}
+        TASK: Generate project structure, main entry point, and settings.
+        files: requirements.txt (include seaborn, scikit-learn), README.md, main.py (entry point), project_structure.json.
+        
+        OUTPUT FORMAT (MANDATORY - DO NOT deviate):
+        <file name="requirements.txt">
+        # Your content here
+        </file>
+        <file name="README.md">
+        # Your content here
+        </file>
+        ...and so on for each file.
+        
+        Do NOT include any explanation or prose. Only output the XML file tags.
+        """
+        resp_1 = self.generate_content(prompt_1, "flash", status_reporter, est_tokens=4000)
+        files.update(parse_files(resp_1))
+        
+        # Step 2: Backend Engineer (Engine, Data Loader) -> HIGH TOKEN COST
+        if status_reporter: status_reporter.update("Backend", "Engineering core logic (Strict Adherence)...", self.limiter.tokens_used, self.limiter.limit)
+        
+        prompt_2 = f"""
+        ROLE: Backend Engineer.
+        PROJECT: {project_name}
+        SPEC: {spec}
+        TASK: Implement core logic engine and data loading.
+        files: engine.py (Core Logic, >80% accuracy to spec), data_loader.py (ETL).
+        
+        CRITICAL: At the TOP of engine.py, include an 'EXPORTS' docstring section listing all functions/classes.
+        Example:
+        '''
+        EXPORTS:
+        - function: analyze_data(df: pd.DataFrame)
+        - class: DataProcessor
+        '''
+        
+        DATA ROBUSTNESS: When loading CSV/Data, use case-insensitive matching for columns (e.g. searching for 'close' or 'price' if 'Close' is needed).
+        Reference specific formulas from text if applicable.
+        
+        OUTPUT FORMAT (MANDATORY - DO NOT deviate):
+        <file name="engine.py">
+        # Your Python code here
+        </file>
+        <file name="data_loader.py">
+        # Your Python code here
+        </file>
+        
+        Do NOT include any explanation or prose. Only output the XML file tags.
+        """
+        resp_2 = self.generate_content(prompt_2, "flash", status_reporter, est_tokens=8000) # High estimate
+        backend_files = parse_files(resp_2)
+        logger.info(f"BACKEND: Parsed files from response: {list(backend_files.keys())}")
+        if not backend_files:
+            logger.warning(f"BACKEND: No files parsed! Response snippet: {resp_2[:500]}")
+        files.update(backend_files)
+        
+        # Step 3: Frontend Designer (App.py) -> Medium Cost
+        if status_reporter: status_reporter.update("Frontend", "Building Streamlit UI...", self.limiter.tokens_used, self.limiter.limit)
+        
+        # Phase 2: Inject full engine code into the prompt (v26.0)
+        engine_code = files.get("engine.py", "")
+        
+        prompt_3 = f"""
+        ROLE: Frontend Designer.
+        PROJECT: {project_name}
+        SPEC: {spec}
+        
+        === engine.py (Backend Code - READ THIS CAREFULLY) ===
+        {engine_code}
+        === END engine.py ===
+        
+        TASK: Build the Streamlit interface (app.py) that interacts with the backend logic above.
+        IMPORTANT: You MUST ONLY import from 'engine' the functions or classes that are actually defined in the 'engine.py' code block provided above.
+        
+        USER EXPERIENCE: If a required data column is missing, provide a Streamlit selectbox to let the user pick which column from their file maps to the required variable.
+        
+        OUTPUT: XML <file name="..."> tags.
+        """
+        resp_3 = self.generate_content(prompt_3, "flash", status_reporter, est_tokens=6000)
+        files.update(parse_files(resp_3))
+        
+        # Step 4: Deterministic Validation & Repair (v26.0)
+        import_errors = validate_imports(files)
+        if import_errors:
+            logger.warning(f"ASSEMBLY: Import mismatches detected: {import_errors}")
+            if status_reporter: status_reporter.update("Validation", "Performing Deterministic Import Fix...", self.limiter.tokens_used, self.limiter.limit)
+            
+            # Deterministic Fix: Rewrite import line
+            import ast
+            import re
+            
+            engine_exports = set()
+            try:
+                tree = ast.parse(engine_code)
+                for node in ast.iter_child_nodes(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                        engine_exports.add(node.name)
+            except: pass
+
+            app_code = files["app.py"]
+            # Fast pattern: from engine import ... 
+            # We replace it with the actual exports we found
+            if engine_exports:
+                new_import = f"from engine import {', '.join(sorted(engine_exports))}"
+                app_code = re.sub(r'^from engine import .+$', new_import, app_code, flags=re.MULTILINE)
+                
+                # Secondary check: if imports were missing or differently formatted
+                # we also try to call the LLM for a targeted repair if programmatic fails
+                if validate_imports({"engine.py": engine_code, "app.py": app_code}):
+                    files["app.py"] = self.repair_code(app_code, f"The following imports are missing/wrong in engine.py: {import_errors}. Rewrite only the import block to match actual file content: {engine_code[:2000]}", status_reporter)
+                else:
+                    files["app.py"] = app_code
             
         return files
+
+    def repair_code(self, code: str, error_msg: str, status_reporter=None) -> str:
+        """
+        Phase 3: Iterative Repair (v23.1)
+        Uses Flash to fix syntax errors or runtime bugs.
+        """
+        self.limiter.check_and_wait(2000, status_reporter)
+        
+        prompt = f"""
+        ROLE: QA Lead (Repair Specialist).
+        TASK: Fix the code based on the error.
+        
+        BROKEN CODE:
+        ```python
+        {code[:15000]} 
+        ```
+        
+        ERROR MESSAGE:
+        {error_msg}
+        
+        INSTRUCTION:
+        Return ONLY the full corrected code. No explanations.
+        """
+        
+        if status_reporter: status_reporter.update("Repair", "Fixing code error...", self.limiter.tokens_used, self.limiter.limit)
+        
+        response = self.generate_content(prompt, "flash", status_reporter, est_tokens=2000)
+        # Strip code fences if present
+        return response.replace("```python", "").replace("```", "").strip()
