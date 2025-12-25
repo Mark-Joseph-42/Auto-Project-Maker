@@ -2,10 +2,14 @@ import streamlit as st
 import os
 import json
 import logging
+import warnings
+# Suppress the end-of-support warning from google.generativeai
+warnings.filterwarnings("ignore", category=FutureWarning, module="google.generativeai")
 from dotenv import load_dotenv
 
 # Import Agent Components
 from research_agent.pipeline import ResearchPipeline
+from research_agent.sandbox_runner import SandboxRunner
 
 # Setup Logging
 logging.basicConfig(level=logging.INFO)
@@ -49,6 +53,9 @@ if "proposal" not in st.session_state:
 if "paper_content" not in st.session_state:
     st.session_state.paper_content = None
 
+if "sandbox_runner" not in st.session_state:
+    st.session_state.sandbox_runner = SandboxRunner(os.path.abspath("cloud_workspace"))
+
 # Styles
 st.markdown("""
 <style>
@@ -83,8 +90,17 @@ with st.sidebar:
     
     repo_name = st.text_input("Target Repository (Optional)", value=st.session_state.gh_repo, placeholder="Auto-Generated if blank")
     st.session_state.gh_repo = repo_name
+
+    branch_name = st.text_input("Push to Branch", value="main", help="Default is 'main'. Use 'master' for older repos.")
+    st.session_state.gh_branch = branch_name
     
-    st.session_state.pipeline.set_user(username)
+    # /conductor:setup
+    st.session_state.pipeline.set_user(username, repo_name)
+    
+    # Show Active Track
+    active_track = st.session_state.pipeline.conductor.get_active_track()
+    if active_track:
+        st.info(f"🎶 Conductor: Tracking {active_track}")
     
     janitor_active = st.checkbox("Auto-clean local files after push?", value=False, help="Release disk space by deleting workspace after deploy.")
     st.session_state.janitor_active = janitor_active
@@ -118,20 +134,28 @@ with st.sidebar:
     st.divider()
     
     if st.button("Deep Reset (Clear Session)"):
-        # Clear Session State
+        # 1. Stop Sandbox if running
+        if "sandbox_runner" in st.session_state:
+             st.session_state.sandbox_runner.stop()
+        
+        # 2. Delete Workspace using Janitor for aggressive cleanup
+        if "pipeline" in st.session_state:
+             st.session_state.pipeline.janitor.cleanup_workspace()
+        else:
+             # Fallback if pipeline not initialized
+             import shutil
+             workspace = "cloud_workspace"
+             if os.path.exists(workspace):
+                 try:
+                     shutil.rmtree(workspace)
+                 except Exception:
+                     import subprocess
+                     subprocess.run(["rmdir", "/s", "/q", workspace], shell=True)
+        
+        # 3. Clear Session State
         for key in list(st.session_state.keys()):
             del st.session_state[key]
-        
-        # Delete Workspace
-        import shutil
-        workspace = st.session_state.get("pipeline").janitor.workspace_path if "pipeline" in st.session_state else "cloud_workspace"
-        if os.path.exists(workspace):
-            try:
-                shutil.rmtree(workspace)
-            except Exception:
-                # Windows fallback
-                import subprocess
-                subprocess.run(["rmdir", "/s", "/q", workspace], shell=True)
+            
         st.rerun()
 
 # Main Interface Tabs
@@ -245,55 +269,59 @@ with tab_build:
                         
                         # Phase 3: Launch Sandbox
                         st.toast("Launching Visual Sandbox...", icon="🧪")
-                        # Launch app.py in background on port 8502
                         workspace = st.session_state.pipeline.janitor.workspace_path
                         app_path = os.path.join(workspace, "app.py")
                         
-                        import subprocess
-                        # Kill existing 8502 if any (simple approach) or rely on streamlit re-run
-                        # For now, just try to launch
-                        # python -m streamlit run cloud_workspace/app.py --server.port 8502
                         if os.path.exists(app_path):
-                            # LOGIC DOCTOR: Capture stderr to file
-                            err_log = open("sandbox_error.log", "w")
-                            subprocess.Popen(
-                                ["python", "-m", "streamlit", "run", app_path, "--server.port", "8502", "--server.headless", "true"],
-                                cwd=workspace,
-                                stderr=err_log
-                            )
-                            st.session_state.sandbox_active = True
+                            if st.session_state.sandbox_runner.start("app.py", is_streamlit=True):
+                                st.session_state.sandbox_active = True
+                            else:
+                                st.error("Failed to start Sandbox.")
+                        else:
+                            st.error("app.py not found in workspace.")
                         
                     except Exception as e:
                         st.error(f"Assembly Failure: {e}")
 
-        # Logic Doctor: Runtime Diagnostics (v24.0)
+        # Phase 3: Visual Sandbox & Terminal
         if st.session_state.get("sandbox_active"):
             st.divider()
-            st.subheader("🚑 Logic Doctor (Runtime)")
+            col_preview, col_term = st.columns([1, 1])
             
-            if os.path.exists("sandbox_error.log"):
-                with open("sandbox_error.log", "r") as f:
-                    log_content = f.read()
-                
-                # Simple heuristic: Look for Traceback
-                if "Traceback" in log_content:
-                    st.error("Runtime Error Detected in Sandbox!")
-                    st.code(log_content[-1000:], language="bash") # Show last 1000 chars
-                    
-                    # Manual Refactor Trigger
+            with col_preview:
+                st.subheader("🧪 Visual Sandbox")
+                st.markdown(f"**Preview**: [http://localhost:8502](http://localhost:8502)")
+                if st.button("⏹️ Stop Sandbox"):
+                    st.session_state.sandbox_runner.stop()
+                    st.session_state.sandbox_active = False
+                    st.rerun()
+            
+            with col_term:
+                st.subheader("📟 Live Terminal")
+                logs = st.session_state.sandbox_runner.get_logs()
+                if "terminal_logs" not in st.session_state:
+                    st.session_state.terminal_logs = []
+                st.session_state.terminal_logs.extend(logs)
+                # Display last 50 lines
+                st.code("\n".join(st.session_state.terminal_logs[-50:]), language="bash")
+                if st.button("🔄 Refresh Logs"):
+                    st.rerun()
+
+            # Logic Doctor Integration
+            error_content = "\n".join(st.session_state.terminal_logs[-100:])
+            if "Traceback" in error_content:
+                st.warning("🚨 Runtime Error detected! Logic Doctor ready.")
+                with st.expander("🚑 Logic Doctor (Runtime Diagnostics)", expanded=True):
+                    st.error("Traceback found in logs.")
                     col_doc_1, col_doc_2 = st.columns(2)
-                    target_file = col_doc_1.text_input("Target File to Fix", value="engine.py")
-                    
-                    if col_doc_2.button("💊 Auto-Refactor (Fix Bug)"):
-                        with st.spinner("Logic Doctor: Healing Code..."):
-                            success = st.session_state.pipeline.refactor_file(target_file, log_content[-2000:])
+                    target_file = col_doc_1.text_input("File to fix", value="app.py")
+                    if col_doc_2.button("💊 Auto-Refactor"):
+                        with st.spinner("Healing code..."):
+                            success = st.session_state.pipeline.refactor_file(target_file, error_content)
                             if success:
-                                st.success(f"Successfully patched {target_file}. Restarting Sandbox...")
-                                st.session_state.sandbox_active = False # Reset state to force manual restart or auto-reload if we implemented that
+                                st.success(f"Patched {target_file}. Restart the sandbox to apply.")
                             else:
-                                st.error("Refactor failed.")
-                else:
-                    st.success("Sandbox running smoothly (No Traceback detected).")
+                                st.error("Failed to heal.")
         # Verification & Deploy
         if "build_result" in st.session_state:
             st.divider()
@@ -308,7 +336,8 @@ with tab_build:
                      repo_url = st.session_state.pipeline.deploy_project(
                          st.session_state.build_result, 
                          st.session_state.gh_repo,
-                         clean_local = st.session_state.janitor_active
+                         clean_local = st.session_state.janitor_active,
+                         branch_name = st.session_state.get("gh_branch", "main")
                      )
                      if repo_url:
                          st.balloons()

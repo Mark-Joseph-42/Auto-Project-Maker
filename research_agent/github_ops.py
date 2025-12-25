@@ -9,11 +9,12 @@ class GitOps:
     """
     Handles git operations: init, add, commit, push.
     """
-    def __init__(self, workspace_path: str, repo_name: str, github_token: str, username: str = "ResearchAgent"):
+    def __init__(self, workspace_path: str, repo_name: str, github_token: str, username: str = "ResearchAgent", branch_name: str = "main"):
         self.workspace_path = workspace_path
         self.repo_name = repo_name
         self.github_token = github_token
         self.username = username
+        self.branch_name = branch_name
         self.remote_url = f"https://{username}:{github_token}@github.com/{username}/{repo_name}.git"
 
     def create_repo(self):
@@ -86,8 +87,8 @@ class GitOps:
                      logger.warning(f"GIT: Commit failed (maybe nothing to commit?): {e}")
             
                 # Push
-                logger.info(f"GIT: Pushing to {self.remote_url}...")
-                origin.push(refspec='master:master', force=True) 
+                logger.info(f"GIT: Pushing to {self.remote_url} (branch: {self.branch_name})...")
+                origin.push(refspec=f'{self.branch_name}:{self.branch_name}', force=True) 
                 logger.info("GIT: Push successful.")
                 repo.close()
                 return True
