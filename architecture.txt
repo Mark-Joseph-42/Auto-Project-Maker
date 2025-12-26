@@ -1,0 +1,100 @@
+CORE ARCHITECTURE & PROGRAM FLOW
+Auto-Project-Maker (APM) - Version 27.0
+
+This document defines the immutable architecture and data flow of APM.
+ALL future changes MUST reference this file to ensure fixes address GLOBAL UNDERLYING ISSUES,
+not local, temporary symptoms. Violating these principles leads to "vibecoding" regressions.
+
+================================================================================
+1. PROGRAM PHASES (STRICT ORDER)
+================================================================================
+
+Phase 1: STRATEGIST (llm_client.py :: run_strategist_persona)
+  - Input: Research Paper (PDF text) + Optional User Vision
+  - Output: 10 High-Fidelity Project Proposals (JSON Array)
+  - Constraint: Each proposal MUST include a DEEP `spec_markdown` (300-500 words).
+  - Key: Proposals are user-facing; they must be immediately understandable.
+
+Phase 2: SEQUENTIAL ASSEMBLY (llm_client.py :: run_sequential_assembly)
+  - Sub-Phase 2.1: ARCHITECT (prompt_1)
+    - Output: requirements.txt, README.md (with Data Requirements), main.py, project_structure.json
+  - Sub-Phase 2.2: BACKEND ENGINEER (prompt_2)
+    - Output: engine.py, data_loader.py
+    - MANDATORY: `preprocess_data(df)` function for data cleaning.
+    - MANDATORY: `EXPORTS` docstring at the top of engine.py.
+    - LIBRARY DISCIPLINE: Never hallucinate class/function names. Verify against actual library docs.
+  - Sub-Phase 2.3: FRONTEND DESIGNER (prompt_3)
+    - Output: app.py (Streamlit UI)
+    - MANDATORY: `st.expander("How to get started")` for user onboarding.
+    - MANDATORY: Column mapping UI if required columns are missing.
+  - Sub-Phase 2.4: VALIDATION & REPAIR
+    - Run `validate_imports()` to detect mismatches between frontend imports and backend exports.
+    - Auto-repair if errors found.
+  - Sub-Phase 2.5: UNIVERSAL DEPENDENCY SYNC
+    - Run `extract_all_imports()` on all generated .py files.
+    - Map imports to PyPI names using `IMPORT_TO_PYPI_MAP`.
+    - Overwrite `requirements.txt` deterministically. LLM's version is NEVER trusted.
+
+Phase 3: SANDBOX EXECUTION (sandbox_runner.py :: start)
+  - MANDATORY: Run `pip install -r requirements.txt` BEFORE launching the app.
+  - Launch: `streamlit run app.py` or `python app.py` depending on project type.
+  - Output: Real-time logs streamed to the Control Panel.
+
+================================================================================
+2. ANTI-VIBECODING PRINCIPLES
+================================================================================
+
+1. FIX THE ROOT, NOT THE SYMPTOM:
+   - If an import error occurs, DON'T just fix the import in the generated code.
+   - FIX the LLM prompt that caused the incorrect import to be generated.
+
+2. STATE INTEGRITY:
+   - Every background process (sandbox, etc.) MUST be registered with the `Janitor`.
+   - The `Janitor` MUST run a full cleanup (killing processes + nuking dirs) at program
+     start and before every new build (Sequential Assembly).
+   - Never allow rogue processes to lock files in `cloud_workspace/`.
+
+3. TOKEN ACCURACY:
+   - Always use `usage_metadata` from the Gemini API instead of character estimation.
+   - Real-time token monitoring in the UI must reflect 100% accurate API data.
+
+4. PROMPTS ARE CODE:
+   - LLM prompts in `llm_client.py` are as critical as Python logic.
+   - NEVER truncate a prompt with `...` or similar placeholders.
+   - Every prompt MUST include FULL output format examples.
+
+5. DETERMINISTIC OVER PROBABILISTIC:
+   - Wherever possible, use AST parsing and static analysis instead of LLM guessing.
+   - Example: `requirements.txt` is now generated from actual code imports, not LLM output.
+
+6. LIBRARY DISCIPLINE:
+   - If a known library (e.g., drain3, cv2) has a common hallucination pattern, ADD it to the
+     prompt as explicit "LIBRARY DISCIPLINE" instructions.
+   - Maintain `IMPORT_TO_PYPI_MAP` for correct module-to-package mapping.
+
+7. USER-FIRST DESIGN:
+   - Every generated app MUST include onboarding (README + in-app help).
+   - Every data pipeline MUST include robust preprocessing (handle NaN, normalize columns).
+
+================================================================================
+3. FILE RESPONSIBILITIES
+================================================================================
+
+control_panel.py      - Main Streamlit UI for APM itself. User-facing.
+research_agent/
+  pipeline.py         - Orchestrates all phases. Minimal logic, just calls.
+  llm_client.py       - Contains ALL LLM prompts and generation logic.
+  sandbox_runner.py   - Manages subprocess execution of generated projects.
+  pdf_fetcher.py      - Fetches and parses research papers.
+cloud_workspace/      - Ephemeral output directory for LATEST generated project. Always overwritten.
+
+================================================================================
+4. CHANGE PROTOCOL
+================================================================================
+
+Before making ANY change:
+1. Read this document.
+2. Identify if your change is a LOCAL FIX or a GLOBAL FIX.
+3. If LOCAL (e.g., fixing one generated file), ask: "Why did the engine generate this wrong?"
+4. Implement the GLOBAL FIX (e.g., update the LLM prompt or validation logic).
+5. NEVER directly modify files in `cloud_workspace/` as a permanent fix.

@@ -23,6 +23,10 @@ class ResearchPipeline:
         # Directive v25.0: Conductor Engine
         self.conductor = Conductor(os.path.abspath(".")) # Root of agent
         
+        # Architecture v27.0: Initial Cleanup
+        logger.info("PIPELINE: Initializing with Janitor cleanup...")
+        self.janitor.cleanup_workspace()
+        
     def set_user(self, user_name: str, repo_name: str = ""):
         self.user_name = user_name
         self.repo_name = repo_name
@@ -65,7 +69,9 @@ class ResearchPipeline:
         if track_id:
             self.conductor.update_track_status(track_id, "assembly", "in_progress")
         
-        # 1. Ensure Workspace
+        # 1. Ensure Workspace (v27.0: Force cleanup before new build)
+        logger.info(f"PIPELINE: Preparing workspace for {project_name}")
+        self.janitor.cleanup_workspace()
         self.janitor.ensure_workspace_dir()
         
         # 2. Call Assembly Line (Sequential)
@@ -104,37 +110,16 @@ class ResearchPipeline:
                         except Exception:
                              break
         
-        # 3.5 IMPORT SYNC (v26.0) - Run AFTER syntax repairs
-        if "engine.py" in files and "app.py" in files:
-            logger.info("PIPELINE: Starting Import Sync...")
-            if reporter: reporter.update("Sync", "Synchronizing imports with engine.py...")
-            
-            engine_code = files["engine.py"]
-            app_code = files["app.py"]
-            
-            # Parse engine exports
-            engine_exports = set()
-            try:
-                tree = ast.parse(engine_code)
-                for node in ast.iter_child_nodes(tree):
-                    if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-                        engine_exports.add(node.name)
-                logger.info(f"PIPELINE: Found engine exports: {engine_exports}")
-            except SyntaxError as e:
-                logger.warning(f"PIPELINE: engine.py still has syntax errors, cannot sync imports: {e}")
-            
-            if engine_exports:
-                # Rewrite the import line in app.py
-                new_import = f"from engine import {', '.join(sorted(engine_exports))}"
-                fixed_app = re.sub(r'^from engine import .+$', new_import, app_code, flags=re.MULTILINE)
-                
-                if fixed_app != app_code:
-                    logger.info(f"PIPELINE: Rewrote import line to: {new_import}")
-                    files["app.py"] = fixed_app
-                else:
-                    logger.warning("PIPELINE: Import line regex did not match anything in app.py")
-        else:
-            logger.warning(f"PIPELINE: Skipping import sync. engine.py in files: {'engine.py' in files}, app.py in files: {'app.py' in files}")
+        # 3.5 Final Validation (v26.1)
+        # LLMClient now handles import sync and basic repairs internally, 
+        # but we run a final check here just in case.
+        from research_agent.llm_client import validate_imports
+        import_errors = validate_imports(files)
+        if import_errors:
+            logger.warning(f"PIPELINE: Post-assembly validation found issues: {import_errors}")
+            if reporter: reporter.update("Verify", "Refining imports for consistency...")
+            # Optional: Perform one final pass or just log it
+
 
         # 4. Write Files to Disk
         for filename, content in files.items():
@@ -187,6 +172,7 @@ class ResearchPipeline:
         Handles MISSING files by asking LLM to create them.
         """
         filepath = os.path.join(self.janitor.workspace_path, filename)
+        logger.info(f"DOCTOR: Starting refactor for {filename}")
         
         content = ""
         if os.path.exists(filepath):
@@ -201,15 +187,42 @@ class ResearchPipeline:
         self.status_reporter.update("Doctor", f"{action_verb} {filename}...")
         
         # Call LLM Repair
+        logger.info(f"DOCTOR: Calling LLM with message: {error_message}")
         new_content = self.llm.repair_code(content, error_message, self.status_reporter)
         
-        if new_content:
+        if new_content and len(new_content.strip()) > 0:
+             logger.info(f"DOCTOR: Received new content ({len(new_content)} chars). Writing to {filepath}")
              # Ensure dir exists in case it's a new directory
              os.makedirs(os.path.dirname(filepath), exist_ok=True)
              with open(filepath, "w", encoding="utf-8") as f:
                 f.write(new_content)
              return True
+        
+        logger.error(f"DOCTOR: LLM returned empty or invalid content for {filename}")
         return False
+
+    def recover_track(self, track_id: str) -> dict:
+        """
+        Reloads a historical track into the current session.
+        """
+        logger.info(f"PIPELINE: Recovering track {track_id}")
+        data = self.conductor.get_track_data(track_id)
+        
+        # Reformulate project proposal from stored data
+        proposal = {
+            "project_name": track_id.replace("track_", ""),
+            "track_id": track_id,
+            "spec_markdown": data.get("spec_md", "No Spec Found"),
+            "user_story": "Recovered from Conductor",
+            "use_case": "Recovered from Conductor"
+        }
+        
+        # Try to extract more info if status.json is rich
+        status = data.get("status_json", {})
+        if "name" in status:
+            proposal["project_name"] = status["name"]
+            
+        return proposal
 
     def create_file(self, filename: str, content: str = "") -> bool:
         """

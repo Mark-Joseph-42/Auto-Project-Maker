@@ -54,27 +54,40 @@ if "paper_content" not in st.session_state:
     st.session_state.paper_content = None
 
 if "sandbox_runner" not in st.session_state:
-    st.session_state.sandbox_runner = SandboxRunner(os.path.abspath("cloud_workspace"))
+    st.session_state.sandbox_runner = SandboxRunner(
+        os.path.abspath("cloud_workspace"),
+        janitor=st.session_state.pipeline.janitor
+    )
 
 # Styles
 st.markdown("""
 <style>
     .stButton>button {
         width: 100%;
-        border-radius: 5px;
+        border-radius: 8px;
         height: 3em;
+        transition: all 0.3s ease;
+        border: 1px solid rgba(255,255,255,0.1);
+    }
+    .stButton>button:hover {
+        border-color: #60a5fa;
+        box-shadow: 0 0 15px rgba(96, 165, 250, 0.2);
     }
     .status-box {
-        padding: 10px;
-        border-radius: 5px;
-        background-color: #f0f2f6;
-        border: 1px solid #d0d2d6;
+        padding: 15px;
+        border-radius: 8px;
+        background: rgba(255,255,255,0.05);
+        border: 1px solid rgba(255,255,255,0.1);
     }
+    /* Intentional Minimalism: Hide standard Streamlit clutter */
+    #MainMenu {visibility: hidden;}
+    footer {visibility: hidden;}
+    header {visibility: hidden;}
 </style>
 """, unsafe_allow_html=True)
 
 # Application Header
-st.title("🏗️ Collaborative Architect (v22.0)")
+st.title("🏗️ Collaborative Architect (v27.0)")
 st.caption("The 6-Specialist Assembly Line | Gemma-3-27b Engine")
 
 # Sidebar: Initialization & Resources
@@ -98,20 +111,31 @@ with st.sidebar:
     st.session_state.pipeline.set_user(username, repo_name)
     
     # Show Active Track
-    active_track = st.session_state.pipeline.conductor.get_active_track()
+    # Architecture v27.0: Functional Conductor Insight
+    conductor = st.session_state.pipeline.conductor
+    active_track = conductor.get_active_track()
     if active_track:
-        st.info(f"🎶 Conductor: Tracking {active_track}")
+        track_data = conductor.get_track_data(active_track)
+        status = track_data.get("status_json", {}).get("status", "Active")
+        st.info(f"🎶 **Conductor**: {active_track.replace('track_','')[:20]}...\n\n**Status**: {status.upper()}")
+        
+        # Mini progress indicator
+        phases = track_data.get("status_json", {}).get("phases", {})
+        done_phases = [p for p in phases.values() if p == "complete"]
+        progress = len(done_phases) / 3
+        st.progress(progress, text=f"Chain Flow: {len(done_phases)}/3 Phases")
     
     janitor_active = st.checkbox("Auto-clean local files after push?", value=False, help="Release disk space by deleting workspace after deploy.")
     st.session_state.janitor_active = janitor_active
     
     st.divider()
     
-    st.header("AI Resource Usage (v23.0)")
-    # Poll status.json for TPM
-    status_data = load_json("status.json", default={"tpm_usage": 0, "tpm_limit": 15000})
-    tpm_usage = status_data.get("tpm_usage", 0)
-    tpm_limit = status_data.get("tpm_limit", 15000)
+    st.header("AI Resource Usage (v27.0)")
+    
+    # Real-time token tracking (v27.0 architecture)
+    limiter = st.session_state.pipeline.llm.limiter
+    tpm_usage = limiter.tokens_used
+    tpm_limit = limiter.limit
     
     # Calculate progress (clamp to 1.0)
     progress_val = min(tpm_usage / tpm_limit, 1.0)
@@ -122,16 +146,14 @@ with st.sidebar:
     
     st.divider()
     
-    st.header("Researcher's Toolkit")
-    st.markdown("""
-    *   [arXiv.org (CS/Physics)](https://arxiv.org/)
-    *   [Semantic Scholar](https://www.semanticscholar.org/)
-    *   [DOAJ (Open Access)](https://doaj.org/)
-    *   [CORE (Aggregator)](https://core.ac.uk/)
-    *   [BASE Logic](https://www.base-search.net/)
-    """)
-    
     st.divider()
+    
+    with st.expander("Toolkit", expanded=False):
+        st.markdown("""
+        *   [arXiv](https://arxiv.org/)
+        *   [Semantic Scholar](https://www.semanticscholar.org/)
+        *   [CORE](https://core.ac.uk/)
+        """)
     
     if st.button("Deep Reset (Clear Session)"):
         # 1. Stop Sandbox if running
@@ -159,7 +181,7 @@ with st.sidebar:
         st.rerun()
 
 # Main Interface Tabs
-tab_proposal, tab_build, tab_doctor = st.tabs(["1. Strategic Consultation", "2. Construction", "3. Logic Doctor"])
+tab_proposal, tab_build, tab_doctor, tab_history = st.tabs(["1. Strategic Consultation", "2. Construction", "3. Logic Doctor", "4. Conductor & History"])
 
 # --- TAB 1: PROPOSAL ---
 with tab_proposal:
@@ -270,15 +292,25 @@ with tab_build:
                         # Phase 3: Launch Sandbox
                         st.toast("Launching Visual Sandbox...", icon="🧪")
                         workspace = st.session_state.pipeline.janitor.workspace_path
-                        app_path = os.path.join(workspace, "app.py")
                         
-                        if os.path.exists(app_path):
-                            if st.session_state.sandbox_runner.start("app.py", is_streamlit=True):
+                        # Find entry point (app.py preferred)
+                        entry_point = "app.py"
+                        if not os.path.exists(os.path.join(workspace, entry_point)):
+                            # Check for any python file if app.py is missing
+                            py_files = [f for f in os.listdir(workspace) if f.endswith(".py")]
+                            if py_files:
+                                entry_point = py_files[0]
+                                logger.info(f"PIPELINE: app.py missing, using {entry_point} as fallback.")
+                            else:
+                                entry_point = None
+
+                        if entry_point:
+                            if st.session_state.sandbox_runner.start(entry_point, is_streamlit=True):
                                 st.session_state.sandbox_active = True
                             else:
-                                st.error("Failed to start Sandbox.")
+                                st.error(f"Failed to start Sandbox with {entry_point}.")
                         else:
-                            st.error("app.py not found in workspace.")
+                            st.error("No python files found in workspace.")
                         
                     except Exception as e:
                         st.error(f"Assembly Failure: {e}")
@@ -387,23 +419,66 @@ with tab_doctor:
                     st.subheader(f"📝 Editing: {selected_file}")
                     edited_code = st.text_area("Source Code", value=content, height=500, label_visibility="collapsed")
                     
+                    st.divider()
+                    
+                    # Logic Doctor Section
+                    st.markdown("### 🚑 Logic Doctor")
+                    fix_instruction = st.text_input("Refactor Instructions", placeholder="e.g. Add validation for empty inputs...", key=f"fix_input_{selected_file}")
+                    
                     c1, c2 = st.columns(2)
-                    if c1.button("💾 Save Local Changes"):
+                    if c1.button("💾 Save Local Changes", use_container_width=True):
                         with open(filepath, "w", encoding="utf-8") as f:
                             f.write(edited_code)
                         st.toast(f"Saved {selected_file}", icon="💾")
                     
-                    if c2.button("💊 AI Refactor (Repair)"):
-                        fix_instruction = st.text_input("Instructions for AI", placeholder="e.g. Fix the PCAP loading logic...")
+                    if c2.button("🚀 Trigger AI Refactor", use_container_width=True):
                         if fix_instruction:
-                            with st.spinner("Logic Doctor is operating..."):
+                            with st.spinner("Gemma-3 is analyzing and repairing..."):
                                 success = st.session_state.pipeline.refactor_file(selected_file, fix_instruction)
                                 if success:
                                     st.success("Refactored successfully! Refresh to see changes.")
                                     st.rerun()
                                 else:
-                                    st.error("Refactor failed.")
+                                    st.error("Refactor failed. Check internal logs.")
                         else:
-                            st.warning("Please provide instructions for the AI.")
+                            st.warning("Please provide refactor instructions above.")
+
+# --- TAB 4: CONDUCTOR & HISTORY ---
+with tab_history:
+    st.header("🕰️ Conductor: Project History & Recovery")
+    st.caption("Directive v27.0 | Persistent State Engine")
+    
+    conductor = st.session_state.pipeline.conductor
+    history = conductor.get_history()
+    
+    if not history:
+        st.info("No project history found yet. Start a new project to generate a track.")
+    else:
+        for track in history:
+            with st.expander(f"📦 {track['name']} ({track['status'].upper()})", expanded=False):
+                col1, col2 = st.columns([3, 1])
+                
+                col1.write(f"**Created**: {datetime.fromtimestamp(track['created_at']).strftime('%Y-%m-%d %H:%M:%S')}")
+                
+                # Phase statuses
+                phases = track['phases']
+                phase_md = " | ".join([f"{p.capitalize()}: {'✅' if s == 'complete' else '⏳' if s == 'in_progress' else '⚪'}" for p, s in phases.items()])
+                col1.markdown(f"**Phases**: {phase_md}")
+                
+                if col2.button("🔄 Reload Project", key=f"reload_{track['id']}"):
+                    with st.spinner("Conductor: Restoring state..."):
+                        # Recover track data
+                        proposal = st.session_state.pipeline.recover_track(track['id'])
+                        st.session_state.selected_proposal = proposal
+                        st.session_state.proposals = [proposal] # Just this one for the carousel
+                        st.toast(f"Reloaded {track['name']}", icon="📻")
+                        st.rerun()
+                
+                # View details
+                data = conductor.get_track_data(track['id'])
+                if "spec_md" in data:
+                    st.divider()
+                    st.markdown("### Stored Blueprint")
+                    st.markdown(data["spec_md"])
                 except Exception as e:
                     st.error(f"Error reading file: {e}")

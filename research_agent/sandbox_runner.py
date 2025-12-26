@@ -12,8 +12,9 @@ class SandboxRunner:
     Manages subprocess execution for generated projects.
     Captures stdout/stderr in real-time.
     """
-    def __init__(self, workspace_path: str):
+    def __init__(self, workspace_path: str, janitor=None):
         self.workspace_path = workspace_path
+        self.janitor = janitor
         self.process = None
         self.output_queue = queue.Queue()
         self.stop_event = threading.Event()
@@ -21,6 +22,9 @@ class SandboxRunner:
 
     def start(self, script_name: str = "app.py", is_streamlit: bool = True):
         """Starts the process (either streamlit or plain python)."""
+        # Phase 4: Auto-Dependency Sync (v27.0)
+        self.install_dependencies()
+
         if self.process and self.process.poll() is None:
             logger.warning("Process already running. Stop it first.")
             return False
@@ -43,6 +47,10 @@ class SandboxRunner:
                 bufsize=1,
                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
             )
+            
+            # Architecture v27.0: Register with Janitor for cleanup
+            if self.janitor:
+                self.janitor.register_process(self.process.pid)
             
             self.stop_event.clear()
             self._thread = threading.Thread(target=self._read_output, daemon=True)
@@ -103,3 +111,27 @@ class SandboxRunner:
 
     def is_running(self) -> bool:
         return self.process is not None and self.process.poll() is None
+
+    def install_dependencies(self):
+        """Installs project dependencies from requirements.txt."""
+        req_file = os.path.join(self.workspace_path, "requirements.txt")
+        if os.path.exists(req_file):
+            logger.info(f"SANDBOX: Installing dependencies from {req_file}")
+            try:
+                # Use --no-cache-dir to avoid some common pip issues in restricted envs
+                # but might be slow, so let's stick to standard for now.
+                result = subprocess.run(
+                    ["pip", "install", "-r", "requirements.txt"],
+                    cwd=self.workspace_path,
+                    capture_output=True,
+                    text=True,
+                    check=False
+                )
+                if result.returncode != 0:
+                    logger.warning(f"SANDBOX: pip install failed: {result.stderr}")
+                else:
+                    logger.info("SANDBOX: Dependencies installed successfully.")
+            except Exception as e:
+                logger.error(f"SANDBOX: Error running pip install: {e}")
+        else:
+            logger.info("SANDBOX: No requirements.txt found, skipping dependency install.")

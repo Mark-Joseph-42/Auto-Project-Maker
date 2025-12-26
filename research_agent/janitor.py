@@ -13,6 +13,13 @@ class Janitor:
     def __init__(self, workspace_path: str, max_usage_gb: int = 10):
         self.workspace_path = workspace_path
         self.max_usage_gb = max_usage_gb
+        self.managed_pids = set() # Track processes started by this session
+
+    def register_process(self, pid: int):
+        """Registers a PID for automated cleanup."""
+        if pid:
+            self.managed_pids.add(pid)
+            logger.info(f"JANITOR: Registered process {pid} for management.")
 
     def check_disk_space(self):
         """
@@ -72,22 +79,53 @@ class Janitor:
             import time
             import subprocess
             
-            # 1. Force kill git, streamlit and any processes locking the workspace
+            # 1. Force kill git, managed PIDs, and any processes locking the workspace
             try:
                 subprocess.run(["taskkill", "/F", "/IM", "git.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 
-                # Search for any process using the workspace path
-                abs_workspace = os.path.abspath(self.workspace_path).lower()
-                for proc in psutil.process_iter(['pid', 'name', 'open_files', 'cmdline']):
+                # Kill tracked processes first
+                for pid in list(self.managed_pids):
                     try:
-                        # Check cmdline for streamlit
+                        p = psutil.Process(pid)
+                        logger.info(f"JANITOR: Explicitly terminating managed process {pid} ({p.name()})")
+                        p.kill()
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+                    self.managed_pids.discard(pid)
+
+                # Then search for any remaining process using the workspace path
+                abs_workspace = os.path.abspath(self.workspace_path).lower()
+                current_pid = os.getpid()
+                
+                for proc in psutil.process_iter(['pid', 'name', 'open_files', 'cmdline', 'cwd']):
+                    try:
+                        # 1. Never kill ourselves
+                        if proc.info['pid'] == current_pid:
+                            continue
+                            
+                        # 2. Check CWD (Current Working Directory)
+                        # This is the most common reason for [WinError 32] on directories
+                        proc_cwd = proc.info.get('cwd')
+                        if proc_cwd and proc_cwd.lower().startswith(abs_workspace):
+                            logger.info(f"JANITOR: Killing process {proc.info['pid']} ({proc.info['name']}) because its CWD is inside the workspace.")
+                            proc.kill()
+                            continue
+
+                        # 3. Check cmdline for streamlit targeting the workspace
                         cmdline = proc.info.get('cmdline')
-                        if cmdline and "streamlit" in " ".join(cmdline).lower():
-                             logger.info(f"JANITOR: Terminating streamlit process: {proc.info['pid']}")
-                             proc.kill()
-                             continue
+                        if cmdline and any("streamlit" in arg.lower() for arg in cmdline):
+                             cmd_str = " ".join(cmdline).lower()
+                             
+                             # ONLY kill if it mentions our workspace OR looks like a sandbox
+                             is_in_workspace = abs_workspace in cmd_str
+                             is_sandbox_port = "--server.port 8502" in cmd_str # Our hardcoded sandbox port
+                             
+                             if is_in_workspace or is_sandbox_port:
+                                 logger.info(f"JANITOR: Terminating rogue sandbox streamlit process: {proc.info['pid']}")
+                                 proc.kill()
+                                 continue
                         
-                        # Check open files for locks
+                        # 4. Check open files for locks
                         open_files = proc.info.get('open_files')
                         if open_files:
                             for f in open_files:
@@ -104,39 +142,57 @@ class Janitor:
             import gc
             gc.collect()
 
-            # 3. Aggressive Delete Loop
-            retries = 5
+            # 3. Aggressive Delete Loop (v27.1: Rename-before-Delete Strategy)
+            import datetime
+            trash_path = f"{self.workspace_path}_trash_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            
+            try:
+                if os.path.exists(self.workspace_path):
+                    os.rename(self.workspace_path, trash_path)
+                    logger.info(f"JANITOR: Workspace renamed to {trash_path} to bypass locks.")
+            except Exception as e:
+                logger.warning(f"JANITOR: Initial rename failed ({e}). Proceeding with direct delete attempt.")
+                trash_path = self.workspace_path # Fallback to direct delete
+
+            if not os.path.exists(trash_path):
+                return # Already gone or rename worked and we're done for now
+
+            retries = 3
             for i in range(retries):
                 try:
                     # Try Python's shutil first with permission handler
                     def handle_remove_readonly(func, path, exc):
-                        excvalue = exc[1]
-                        if func in (os.rmdir, os.remove, os.unlink) and excvalue.errno == 5:
-                            os.chmod(path, 0o777)
+                        import stat
+                        try:
+                            os.chmod(path, stat.S_IWRITE)
                             func(path)
-                        else:
-                            raise
+                        except Exception:
+                            pass
                     
-                    shutil.rmtree(self.workspace_path, ignore_errors=False, onerror=handle_remove_readonly)
-                    logger.info("JANITOR: Workspace nuked successfully (shutil).")
+                    if trash_path == self.workspace_path:
+                        # If rename failed, try to delete children individually
+                        logger.info("JANITOR: Performing granular deletion of workspace contents.")
+                        for item in os.listdir(self.workspace_path):
+                            item_path = os.path.join(self.workspace_path, item)
+                            try:
+                                if os.path.isdir(item_path):
+                                    shutil.rmtree(item_path, ignore_errors=False, onerror=handle_remove_readonly)
+                                else:
+                                    os.chmod(item_path, stat.S_IWRITE)
+                                    os.remove(item_path)
+                            except Exception as e:
+                                logger.warning(f"JANITOR: Could not delete {item}: {e}")
+                    else:
+                        shutil.rmtree(trash_path, ignore_errors=False, onerror=handle_remove_readonly)
+                    
+                    logger.info(f"JANITOR: {trash_path} nuked successfully.")
                     break
                 except Exception as e:
-                    logger.warning(f"JANITOR: shutil failed ({e}). Trying Windows command line...")
-                    
-                    try:
-                        # Fallback: Windows generic nuclear option
-                        subprocess.run(["rmdir", "/s", "/q", self.workspace_path], shell=True, check=True)
-                        if not os.path.exists(self.workspace_path):
-                            logger.info("JANITOR: Workspace nuked successfully (rmdir).")
-                            break
-                    except Exception as cmd_e:
-                         pass
-
+                    logger.warning(f"JANITOR: Cleanup attempt {i+1} failed: {e}")
                     if i < retries - 1:
-                        logger.warning(f"JANITOR: Cleanup retry {i+1} in 3s...")
-                        time.sleep(3)
+                        time.sleep(1)
                     else:
-                        logger.error(f"JANITOR: FAILED to cleanup workspace after {retries} attempts.")
+                        logger.error(f"JANITOR: FAILED to nuke {trash_path}. Check for manual CWD locks.")
         else:
             logger.info("JANITOR: Workspace does not exist, nothing to clean.")
 

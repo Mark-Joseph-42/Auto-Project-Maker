@@ -10,6 +10,74 @@ from google.api_core import retry
 
 logger = logging.getLogger(__name__)
 
+# Universal Dependency Mapping (v27.0)
+IMPORT_TO_PYPI_MAP = {
+    "ta": "ta",
+    "cv2": "opencv-python",
+    "PIL": "Pillow",
+    "sklearn": "scikit-learn",
+    "gym": "gymnasium",
+    "stable_baselines3": "stable-baselines3",
+    "bs4": "beautifulsoup4",
+    "yaml": "pyyaml",
+    "vlc": "python-vlc",
+    "skimage": "scikit-image",
+    "fitz": "pymupdf",
+    "tensorflow": "tensorflow",
+    "keras": "keras",
+    "pytube": "pytube",
+    "pydantic": "pydantic",
+    "fastapi": "fastapi",
+    "uvicorn": "uvicorn",
+    "sqlalchemy": "sqlalchemy",
+    "pymongo": "pymongo",
+    "redis": "redis",
+    "requests": "requests",
+    "numpy": "numpy",
+    "pandas": "pandas",
+    "matplotlib": "matplotlib",
+    "seaborn": "seaborn",
+    "plotly": "plotly",
+    "streamlit": "streamlit",
+    "yfinance": "yfinance",
+    "drain3": "drain3"
+}
+
+def extract_all_imports(files: dict) -> set:
+    """Extracts all third-party imports from generated Python files using AST."""
+    import ast
+    import sys
+    
+    # Standard library modules (rough list)
+    stdlib = set(sys.builtin_module_names)
+    # Add common stdlib names that might not be in builtin_module_names
+    stdlib.update({"os", "sys", "time", "re", "json", "logging", "datetime", "math", 
+                  "random", "collections", "itertools", "functools", "pathlib", 
+                  "subprocess", "threading", "queue", "csv", "tempfile", "shutil",
+                  "io", "base64", "uuid", "abc", "typing", "warnings", "ast"})
+
+    imports = set()
+    for filename, code in files.items():
+        if not filename.endswith(".py"): continue
+        try:
+            tree = ast.parse(code)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top_module = alias.name.split('.')[0]
+                        if top_module not in stdlib:
+                            imports.add(top_module)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    top_module = node.module.split('.')[0]
+                    # Local relative imports usually start with . or are in the file list
+                    if not node.level and top_module not in stdlib:
+                        imports.add(top_module)
+        except Exception: pass
+    
+    # Remove local module names (the files themselves)
+    local_modules = {f.replace(".py", "") for f in files.keys()}
+    return imports - local_modules
+
 # Utility functions injected per Directive v18.0
 def load_json(path):
     if not os.path.exists(path): return {}
@@ -34,33 +102,57 @@ def extract_exports(code: str) -> str:
         return "Error parsing exports."
 
 def validate_imports(files: dict) -> list:
-    """Checks for import mismatches between app.py and engine.py."""
+    """Checks for import mismatches across ALL generated Python files."""
     import ast
     errors = []
-    engine_code = files.get("engine.py", "")
-    app_code = files.get("app.py", "")
     
-    if not engine_code or not app_code: return []
-
-    # Get exports from engine.py
-    engine_exports = set()
-    try:
-        tree = ast.parse(engine_code)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) or isinstance(node, ast.ClassDef):
-                engine_exports.add(node.name)
-    except SyntaxError: pass
-
-    # Get imports from app.py
-    try:
-        tree = ast.parse(app_code)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module == "engine":
-                for alias in node.names:
-                    if alias.name not in engine_exports:
-                        errors.append(f"app.py imports '{alias.name}' but engine.py does not define it.")
-    except SyntaxError: pass
-
+    # Build export map and class-method map for all files
+    exports_map = {}  # module_name -> set of exports
+    class_methods = {} # module_name -> {class_name: set(methods)}
+    
+    for filename, code in files.items():
+        if not filename.endswith(".py"): continue
+        mod_name = filename.replace(".py", "")
+        exports = set()
+        methods = {}
+        try:
+            tree = ast.parse(code)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    exports.add(node.name)
+                
+                if isinstance(node, ast.ClassDef):
+                    class_methods_set = set()
+                    for child in node.body:
+                        if isinstance(child, ast.FunctionDef):
+                            class_methods_set.add(child.name)
+                    methods[node.name] = class_methods_set
+        except Exception: pass
+        exports_map[mod_name] = exports
+        class_methods[mod_name] = methods
+    
+    # Check imports in all files
+    for filename, code in files.items():
+        if not filename.endswith(".py"): continue
+        try:
+            tree = ast.parse(code)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module in exports_map:
+                    for alias in node.names:
+                        if alias.name not in exports_map[node.module]:
+                            # Check if it's a method in a class
+                            possible_class = ""
+                            for cls, meths in class_methods[node.module].items():
+                                if alias.name in meths:
+                                    possible_class = cls
+                                    break
+                            
+                            if possible_class:
+                                errors.append(f"{filename} imports '{alias.name}' from '{node.module}', but it's a method of the class '{possible_class}'. You must use an instance of '{possible_class}' to call it.")
+                            else:
+                                errors.append(f"{filename} imports '{alias.name}' from '{node.module}', but it's not defined there.")
+        except Exception: pass
+        
     return errors
 
 class TokenRateLimiter:
@@ -139,9 +231,15 @@ class LLMClient:
                     
                 response = model.generate_content(prompt)
                 
-                # Update usage (approximate characters / 4)
-                # Better: usage_metadata if available, but response.text access is easier
-                usage = len(prompt) // 4 + len(response.text) // 4
+                # Use actual usage metadata for precision (v27.0 architecture)
+                try:
+                    usage = response.usage_metadata.prompt_token_count + response.usage_metadata.candidates_token_count
+                    logger.info(f"[{label}] Actual Token Usage: {usage}")
+                except Exception:
+                    # Fallback if metadata is missing
+                    usage = len(prompt) // 4 + len(response.text) // 4
+                    logger.warning(f"[{label}] Metadata missing, using estimation.")
+                
                 self.limiter.add_usage(usage)
                 
                 return response.text
@@ -214,13 +312,13 @@ class LLMClient:
                     "project_name": "Unique Name",
                     "user_story": "...",
                     "use_case": "...",
-                    "high_level_logic": "Brief logic description.",
-                    "spec_markdown": "Brief 3-4 sentence outline only." 
+                    "high_level_logic": "Detailed logic description explaining the core algorithm and libraries.",
+                    "spec_markdown": "A comprehensive markdown specification (300-500 words) including technical requirements, data pipeline steps, and expected UI layout." 
                 }},
                 ... (total 10)
             ]
             
-            CRITICAL: Keep 'spec_markdown' VERY CONCISE (max 100 words) for each proposal to fit within token limits.
+            CRITICAL: Each 'spec_markdown' must be a DEEPLY DETAILED blueprint for the project. Avoid vagueness.
             """
             key = "proposals"
 
@@ -297,7 +395,11 @@ class LLMClient:
         PROJECT: {project_name}
         SPEC: {spec}
         TASK: Generate project structure, main entry point, and settings.
-        files: requirements.txt (include seaborn, scikit-learn), README.md, main.py (entry point), project_structure.json.
+        files: requirements.txt (include seaborn, scikit-learn, yfinance), README.md, main.py (entry point), project_structure.json.
+        
+        CRITICAL: README.md MUST include a 'Data Requirements' section. 
+        Explain exactly where the user can get the dataset (e.g., Kaggle, Yahoo Finance API, specific URLs).
+        List the expected CSV columns and their data types.
         
         OUTPUT FORMAT (MANDATORY - DO NOT deviate):
         <file name="requirements.txt">
@@ -306,7 +408,12 @@ class LLMClient:
         <file name="README.md">
         # Your content here
         </file>
-        ...and so on for each file.
+        <file name="main.py">
+        # Your content here
+        </file>
+        <file name="project_structure.json">
+        # Your content here
+        </file>
         
         Do NOT include any explanation or prose. Only output the XML file tags.
         """
@@ -323,11 +430,19 @@ class LLMClient:
         TASK: Implement core logic engine and data loading.
         files: engine.py (Core Logic, >80% accuracy to spec), data_loader.py (ETL).
         
-        CRITICAL: At the TOP of engine.py, include an 'EXPORTS' docstring section listing all functions/classes.
+        ROBUST PREPROCESSING: Implement a `preprocess_data(df)` function in engine.py or data_loader.py. 
+        It MUST:
+        1. Handle missing values (fillna or drop).
+        2. Normalize column names (lowercase, strip whitespace).
+        3. Drop duplicates.
+        4. Validate that required columns exist; if not, suggest which columns might be the intended ones.
+        
+        CRITICAL: At the TOP of engine.py, include an 'EXPORTS' docstring section listing ONLY module-level functions and classes.
+        IMPORTANT: Do NOT list methods that are inside a class. 
         Example:
         '''
         EXPORTS:
-        - function: analyze_data(df: pd.DataFrame)
+        - function: standalone_analyze_data(df: pd.DataFrame)
         - class: DataProcessor
         '''
         
@@ -343,6 +458,11 @@ class LLMClient:
         </file>
         
         Do NOT include any explanation or prose. Only output the XML file tags.
+        
+        LIBRARY DISCIPLINE (drain3):
+        - Correct import: `from drain3.template_miner import TemplateMiner`
+        - Correct usage: `miner = TemplateMiner()`
+        - Never use `from drain3 import Drain`.
         """
         resp_2 = self.generate_content(prompt_2, "flash", status_reporter, est_tokens=8000) # High estimate
         backend_files = parse_files(resp_2)
@@ -351,63 +471,95 @@ class LLMClient:
             logger.warning(f"BACKEND: No files parsed! Response snippet: {resp_2[:500]}")
         files.update(backend_files)
         
-        # Step 3: Frontend Designer (App.py) -> Medium Cost
+        # Step 3: Frontend Designer (App.py / Main.py) -> Medium Cost
         if status_reporter: status_reporter.update("Frontend", "Building Streamlit UI...", self.limiter.tokens_used, self.limiter.limit)
         
-        # Phase 2: Inject full engine code into the prompt (v26.0)
-        engine_code = files.get("engine.py", "")
-        
+        # Build export hints from backend
+        exports_hint = "\n".join([f"Module '{f.replace('.py','')}':\n{files[f][:1000]}" for f in backend_files if f.endswith(".py")])
+
         prompt_3 = f"""
         ROLE: Frontend Designer.
         PROJECT: {project_name}
         SPEC: {spec}
         
-        === engine.py (Backend Code - READ THIS CAREFULLY) ===
-        {engine_code}
-        === END engine.py ===
+        === BACKEND EXPORTS (READ CAREFULLY) ===
+        {exports_hint}
+        === END BACKEND EXPORTS ===
         
-        TASK: Build the Streamlit interface (app.py) that interacts with the backend logic above.
-        IMPORTANT: You MUST ONLY import from 'engine' the functions or classes that are actually defined in the 'engine.py' code block provided above.
+        TASK: Build the Streamlit interface. 
+        USER FRIENDLINESS: 
+        1. Add a `st.expander("ℹ️ How to get started")` at the top of the app.
+        2. Inside the expander, explain what data is needed, where to download it, and provide a small sample snippet of the expected CSV.
+        3. If a required column is missing after upload, provide a `st.selectbox` for the user to manually map columns.
         
-        USER EXPERIENCE: If a required data column is missing, provide a Streamlit selectbox to let the user pick which column from their file maps to the required variable.
+        IMPORTANT: You MUST ONLY import functions or classes that are actually defined in the backend code above.
         
-        OUTPUT: XML <file name="..."> tags.
+        OUTPUT FORMAT (MANDATORY):
+        <file name="app.py">
+        # Your Streamlit UI code here
+        </file>
         """
         resp_3 = self.generate_content(prompt_3, "flash", status_reporter, est_tokens=6000)
-        files.update(parse_files(resp_3))
+        frontend_files = parse_files(resp_3)
+        files.update(frontend_files)
         
-        # Step 4: Deterministic Validation & Repair (v26.0)
+        # Step 4: Deterministic Validation & Repair (v26.1)
         import_errors = validate_imports(files)
         if import_errors:
             logger.warning(f"ASSEMBLY: Import mismatches detected: {import_errors}")
-            if status_reporter: status_reporter.update("Validation", "Performing Deterministic Import Fix...", self.limiter.tokens_used, self.limiter.limit)
+            if status_reporter: status_reporter.update("Validation", f"Repairing {len(import_errors)} import issues...", self.limiter.tokens_used, self.limiter.limit)
             
-            # Deterministic Fix: Rewrite import line
-            import ast
-            import re
+            # Group errors by file
+            file_errors = {}
+            for err in import_errors:
+                try:
+                    fname = err.split(" imports ")[0]
+                    file_errors.setdefault(fname, []).append(err)
+                except: continue
             
-            engine_exports = set()
-            try:
-                tree = ast.parse(engine_code)
-                for node in ast.iter_child_nodes(tree):
-                    if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-                        engine_exports.add(node.name)
-            except: pass
+            # Re-build export map for repair context
+            exports_map = {}
+            for filename, code in files.items():
+                if not filename.endswith(".py"): continue
+                mod_name = filename.replace(".py", "")
+                exports = set()
+                try:
+                    import ast
+                    tree = ast.parse(code)
+                    for node in ast.walk(tree):
+                        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                            exports.add(node.name)
+                except: pass
+                exports_map[mod_name] = exports
 
-            app_code = files["app.py"]
-            # Fast pattern: from engine import ... 
-            # We replace it with the actual exports we found
-            if engine_exports:
-                new_import = f"from engine import {', '.join(sorted(engine_exports))}"
-                app_code = re.sub(r'^from engine import .+$', new_import, app_code, flags=re.MULTILINE)
-                
-                # Secondary check: if imports were missing or differently formatted
-                # we also try to call the LLM for a targeted repair if programmatic fails
-                if validate_imports({"engine.py": engine_code, "app.py": app_code}):
-                    files["app.py"] = self.repair_code(app_code, f"The following imports are missing/wrong in engine.py: {import_errors}. Rewrite only the import block to match actual file content: {engine_code[:2000]}", status_reporter)
-                else:
-                    files["app.py"] = app_code
+            for fname, errs in file_errors.items():
+                if fname in files:
+                    logger.info(f"ASSEMBLY: Repairing imports in {fname}")
+                    # Provide all current exports as context for repair
+                    exports_context = "\n".join([f"Module '{m}': {list(e)}" for m, e in exports_map.items()])
+                    prompt_repair = f"""
+                    ROLE: Repair Specialist.
+                    FILE: {fname}
+                    ERRORS: {errs}
+                    AVAILABLE EXPORTS:
+                    {exports_context}
+                    
+                    TASK: Rewrite the import section of {fname} to correctly use the available exports.
+                    Return ONLY the full corrected code for {fname}. No explanations.
+                    """
+                    files[fname] = self.repair_code(files[fname], prompt_repair, status_reporter)
             
+        # Step 5: Universal Dependency Sync (Phase 4)
+        if status_reporter: status_reporter.update("Cleanup", "Synchronizing requirements.txt...", self.limiter.tokens_used, self.limiter.limit)
+        
+        all_imports = extract_all_imports(files)
+        pypi_packages = sorted(set([IMPORT_TO_PYPI_MAP.get(i, i) for i in all_imports]))
+        
+        # Preserve original requirements if they seem valid, or overwrite
+        # We'll overwrite to be deterministic
+        files["requirements.txt"] = "\n".join(pypi_packages)
+        logger.info(f"ASSEMBLY: Regenerated requirements.txt: {pypi_packages}")
+
         return files
 
     def repair_code(self, code: str, error_msg: str, status_reporter=None) -> str:

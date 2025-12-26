@@ -125,10 +125,56 @@ class Conductor:
         Returns the most recently modified track.
         """
         try:
-            tracks = [os.path.join(self.tracks_dir, d) for d in os.listdir(self.tracks_dir) if os.path.isdir(os.path.join(self.tracks_dir, d))]
+            tracks = [d for d in os.listdir(self.tracks_dir) if os.path.isdir(os.path.join(self.tracks_dir, d))]
             if not tracks:
                 return None
-            latest_track = max(tracks, key=os.path.getmtime)
+            full_paths = [os.path.join(self.tracks_dir, d) for d in tracks]
+            latest_track = max(full_paths, key=os.path.getmtime)
             return os.path.basename(latest_track)
         except Exception:
             return None
+
+    def get_history(self) -> list:
+        """
+        Returns a list of all tracks with their status.
+        """
+        history = []
+        try:
+            tracks = [d for d in os.listdir(self.tracks_dir) if os.path.isdir(os.path.join(self.tracks_dir, d))]
+            for tid in tracks:
+                status = self.get_track_data(tid).get("status_json", {})
+                history.append({
+                    "id": tid,
+                    "name": tid.replace("track_", ""),
+                    "status": status.get("status", "unknown"),
+                    "created_at": status.get("created_at", 0),
+                    "phases": status.get("phases", {})
+                })
+            # Sort by created_at desc
+            history.sort(key=lambda x: x["created_at"], reverse=True)
+        except Exception as e:
+            logger.error(f"Failed to get history: {e}")
+        return history
+
+    def get_track_data(self, track_id: str) -> dict:
+        """
+        Loads all persistent data for a track.
+        """
+        track_path = os.path.join(self.tracks_dir, track_id)
+        data = {"id": track_id}
+        
+        if os.path.exists(track_path):
+            # Load Status
+            status_file = os.path.join(track_path, "status.json")
+            if os.path.exists(status_file):
+                with open(status_file, "r") as f:
+                    data["status_json"] = json.load(f)
+            
+            # Load Common Files
+            for filename in ["spec.md", "plan.md", "tech-stack.md"]:
+                filepath = os.path.join(track_path, filename)
+                if os.path.exists(filepath):
+                    with open(filepath, "r", encoding="utf-8") as f:
+                        data[filename.replace(".", "_")] = f.read()
+                        
+        return data
