@@ -159,7 +159,7 @@ with st.sidebar:
         st.rerun()
 
 # Main Interface Tabs
-tab_proposal, tab_build = st.tabs(["1. Strategic Consultation", "2. Construction"])
+tab_proposal, tab_build, tab_doctor = st.tabs(["1. Strategic Consultation", "2. Construction", "3. Logic Doctor"])
 
 # --- TAB 1: PROPOSAL ---
 with tab_proposal:
@@ -345,3 +345,65 @@ with tab_build:
                          st.markdown(f"### [View on GitHub]({repo_url})")
                      else:
                          st.error("Deployment failed.")
+
+# --- TAB 3: LOGIC DOCTOR ---
+with tab_doctor:
+    st.header("🚑 Logic Doctor (Manual Refactor)")
+    
+    workspace = st.session_state.pipeline.janitor.workspace_path
+    
+    if not os.path.exists(workspace):
+        st.warning("No workspace found. Build a project first.")
+    else:
+        # File browser
+        all_files = []
+        for root, dirs, filenames in os.walk(workspace):
+            if ".git" in dirs:
+                dirs.remove(".git")
+            if "__pycache__" in dirs:
+                dirs.remove("__pycache__")
+                
+            for f in filenames:
+                rel_path = os.path.relpath(os.path.join(root, f), workspace)
+                all_files.append(rel_path)
+        
+        col_list, col_edit = st.columns([1, 2])
+        
+        with col_list:
+            selected_file = st.selectbox("Select File to Edit", sorted(all_files))
+            new_file_name = st.text_input("Create New File (path/name.py)", placeholder="e.g. tests/test_api.py")
+            if st.button("➕ Create File") and new_file_name:
+                if st.session_state.pipeline.create_file(new_file_name, "# New File Content"):
+                    st.success(f"Created {new_file_name}")
+                    st.rerun()
+        
+        with col_edit:
+            if selected_file:
+                filepath = os.path.join(workspace, selected_file)
+                try:
+                    with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                        content = f.read()
+                    
+                    st.subheader(f"📝 Editing: {selected_file}")
+                    edited_code = st.text_area("Source Code", value=content, height=500, label_visibility="collapsed")
+                    
+                    c1, c2 = st.columns(2)
+                    if c1.button("💾 Save Local Changes"):
+                        with open(filepath, "w", encoding="utf-8") as f:
+                            f.write(edited_code)
+                        st.toast(f"Saved {selected_file}", icon="💾")
+                    
+                    if c2.button("💊 AI Refactor (Repair)"):
+                        fix_instruction = st.text_input("Instructions for AI", placeholder="e.g. Fix the PCAP loading logic...")
+                        if fix_instruction:
+                            with st.spinner("Logic Doctor is operating..."):
+                                success = st.session_state.pipeline.refactor_file(selected_file, fix_instruction)
+                                if success:
+                                    st.success("Refactored successfully! Refresh to see changes.")
+                                    st.rerun()
+                                else:
+                                    st.error("Refactor failed.")
+                        else:
+                            st.warning("Please provide instructions for the AI.")
+                except Exception as e:
+                    st.error(f"Error reading file: {e}")

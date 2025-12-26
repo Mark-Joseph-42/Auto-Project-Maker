@@ -210,3 +210,18 @@ class ResearchPipeline:
                 f.write(new_content)
              return True
         return False
+
+    def create_file(self, filename: str, content: str = "") -> bool:
+        """
+        Manually creates or overwrites a file in the workspace.
+        Used by the Logic Doctor Tab.
+        """
+        try:
+            filepath = os.path.join(self.janitor.workspace_path, filename)
+            os.makedirs(os.path.dirname(filepath), exist_ok=True)
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(content)
+            return True
+        except Exception as e:
+            logger.error(f"Failed to create file {filename}: {e}")
+            return False
