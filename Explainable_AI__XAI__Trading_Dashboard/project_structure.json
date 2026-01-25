@@ -1,0 +1,20 @@
+{
+  "files": [
+    "main.py",
+    "engine.py",
+    "xai_module.py",
+    "rl_agent_interface.py",
+    "data_loader.py",
+    "templates/index.html",
+    "static/style.css",
+    "static/script.js",
+    "settings.py",
+    "requirements.txt",
+    "README.md"
+  ],
+  "directories": [
+    "templates",
+    "static"
+  ],
+  "description": "Project structure for the XAI Trading Dashboard."
+}

@@ -1,0 +1,12 @@
+# pip dependencies
+tensorflow
+torch
+shap
+lime
+flask
+react
+matplotlib
+pandas
+numpy
+scikit-learn
+plotly

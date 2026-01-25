@@ -1,5 +1,0 @@
-google-generativeai
-gitpython
-requests
-psutil
-python-dotenv
