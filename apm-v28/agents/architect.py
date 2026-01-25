@@ -18,6 +18,13 @@ class ArchitectAgent(BaseAgent):
         SPEC: {spec}
         TASK: Generate project structure, main entry point, and settings.
         
+        ROBUSTNESS RULES (MANDATORY for main.py):
+        1. NEVER assume external files (models, data, configs) exist at runtime.
+        2. Always include a "demo mode" fallback with synthetic/inline data when files are missing.
+        3. For web apps using Streamlit: the sandbox handles port conflicts, no special handling needed.
+        4. Include clear user messages distinguishing demo mode vs. production mode.
+        5. All file loading MUST use try/except with graceful fallback, never st.stop() on missing files.
+        
         OUTPUT FORMAT (MANDATORY - XML blocks):
         <file name="requirements.txt">
         # pip dependencies

@@ -34,3 +34,4 @@ wheels/
 # Project specific
 .conductor/
 dashboard/status.json
+.agent/
