@@ -1,8 +1,6 @@
 # pip dependencies
-pandas
-numpy
-scikit-learn
-xgboost
-lightgbm
-shap
+opencv-python
+tensorflow
 streamlit
+pytesseract
+Pillow

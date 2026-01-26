@@ -1,90 +1,68 @@
 # Python code
-import pandas as pd
 import numpy as np
+import pandas as pd
 
-def load_or_generate_sample_data():
+def load_or_generate_sample_data(filepath="sample_data.csv"):
     """
-    Loads data from a CSV file if it exists, otherwise generates sample data.
+    Loads data from a CSV file or generates sample data if the file does not exist.
+
+    Args:
+        filepath (str): The path to the CSV file.
 
     Returns:
-        A Pandas DataFrame containing the loan application data.
+        pandas.DataFrame: The loaded or generated data.
     """
     try:
-        df = pd.read_csv("loan_application_data.csv")
-        print("Loaded data from loan_application_data.csv")
-        return df
+        data = pd.read_csv(filepath)
+        return data
     except FileNotFoundError:
-        print("loan_application_data.csv not found. Generating sample data.")
-        # Generate sample data
-        np.random.seed(42)
-        data = {
-            'loan_amount': np.random.randint(1000, 100000, 100),
-            'credit_score': np.random.randint(300, 850, 100),
-            'income': np.random.randint(20000, 150000, 100),
-            'debt_to_income_ratio': np.random.rand(100),
-            'loan_term': np.random.randint(12, 60, 100),
-            'default': np.random.randint(0, 2, 100)  # 0: No Default, 1: Default
-        }
-        df = pd.DataFrame(data)
-        df.to_csv("loan_application_data.csv", index=False) # Save for next time
-        return df
+        print(f"File not found: {filepath}. Generating sample data.")
+        # Generate synthetic data
+        num_samples = 100
+        data = pd.DataFrame({
+            'feature1': np.random.rand(num_samples),
+            'feature2': np.random.rand(num_samples),
+            'feature3': np.random.rand(num_samples),
+            'label': np.random.randint(0, 2, num_samples)  # Binary classification
+        })
+        data.to_csv(filepath, index=False)
+        return data
 
-def preprocess_data(df):
+def preprocess_data(data):
     """
-    Preprocesses the loan application data.
+    Preprocesses the data by handling NaN values and normalizing the features.
 
     Args:
-        df: A Pandas DataFrame containing the loan application data.
+        data (pandas.DataFrame): The input data.
 
     Returns:
-        A Pandas DataFrame containing the preprocessed data.
+        pandas.DataFrame: The preprocessed data.
     """
-    # Handle NaN values (impute with median for numerical, mode for categorical)
-    for col in df.columns:
-        if df[col].isnull().any():
-            if pd.api.types.is_numeric_dtype(df[col]):
-                df[col].fillna(df[col].median(), inplace=True)
+    # Handle NaN values by filling with the mean
+    data = data.fillna(data.mean())
+
+    # Normalize the features
+    for column in data.columns:
+        if data[column].dtype in ['int64', 'float64']:
+            min_val = data[column].min()
+            max_val = data[column].max()
+            if min_val != max_val:  # Avoid division by zero
+                data[column] = (data[column] - min_val) / (max_val - min_val)
             else:
-                df[col].fillna(df[col].mode()[0], inplace=True)
+                data[column] = 0  # Set to 0 if min and max are equal
 
-    # Outlier handling (clipping at +/- 3 standard deviations)
-    for col in df.select_dtypes(include=np.number).columns:
-        mean = df[col].mean()
-        std = df[col].std()
-        df[col] = np.clip(df[col], mean - 3 * std, mean + 3 * std)
+    return data
 
-    # Feature transformation (StandardScaler for numerical)
-    from sklearn.preprocessing import StandardScaler
-    scaler = StandardScaler()
-    numerical_cols = df.select_dtypes(include=np.number).columns
-    df[numerical_cols] = scaler.fit_transform(df[numerical_cols])
-
-    # OneHotEncoding for categorical (if any) - not needed in this sample data
-    # df = pd.get_dummies(df, columns=['categorical_column'], drop_first=True)
-
-    return df
-
-def load_data():
+def load_and_preprocess_data(filepath="sample_data.csv"):
     """
-    Loads and preprocesses the loan application data.
-
-    Returns:
-        A Pandas DataFrame containing the preprocessed data.
-    """
-    df = load_or_generate_sample_data()
-    df = preprocess_data(df)
-    return df
-
-def prepare_data_for_model(df):
-    """
-    Prepares the data for the model by separating features and target variable.
+    Loads and preprocesses the data.
 
     Args:
-        df: A Pandas DataFrame containing the preprocessed data.
+        filepath (str): The path to the CSV file.
 
     Returns:
-        A tuple containing the features (X) and the target variable (y).
+        pandas.DataFrame: The preprocessed data.
     """
-    X = df.drop('default', axis=1)
-    y = df['default']
-    return X, y
+    data = load_or_generate_sample_data(filepath)
+    preprocessed_data = preprocess_data(data)
+    return preprocessed_data

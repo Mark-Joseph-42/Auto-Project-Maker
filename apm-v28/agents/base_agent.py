@@ -1,23 +1,61 @@
-from google import genai
+"""
+Abstract base class for AI agents with multi-provider LLM support.
+"""
 import logging
+import os
 from abc import ABC, abstractmethod
-import time
 import json
 import config
+from core.llm_providers import GeminiProvider, OllamaProvider
 
 logger = logging.getLogger(__name__)
 
+
+def get_provider():
+    """
+    Factory function to get the configured LLM provider.
+    Reads from environment/config to determine which provider to use.
+    """
+    provider_type = os.getenv("LLM_PROVIDER", "gemini").lower()
+    
+    if provider_type == "ollama":
+        host = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+        model = os.getenv("OLLAMA_MODEL", "gemma2:27b")
+        return OllamaProvider(host=host, model=model)
+    else:
+        # Default to Gemini
+        api_key = config.GOOGLE_API_KEY
+        model = config.PRIMARY_MODEL
+        return GeminiProvider(api_key=api_key, model_name=model)
+
+
 class BaseAgent(ABC):
     """
-    Abstract base class for all Gemma3-27b agents.
+    Abstract base class for all AI agents.
+    Supports multiple LLM backends (Gemini, Ollama).
     Handles rate limiting and JSON extraction.
-    Uses the new google.genai unified SDK.
     """
+    
+    # Shared provider instance (lazy initialization)
+    _provider = None
+    
     def __init__(self, tpm_limiter):
-        self.api_key = config.GOOGLE_API_KEY
-        self.client = genai.Client(api_key=self.api_key)
-        self.model_name = config.PRIMARY_MODEL
         self.limiter = tpm_limiter
+        
+        # Initialize provider once (shared across all agents)
+        if BaseAgent._provider is None:
+            BaseAgent._provider = get_provider()
+            logger.info(f"Using LLM provider: {BaseAgent._provider.get_name()}")
+    
+    @property
+    def provider(self):
+        """Get the shared LLM provider."""
+        return BaseAgent._provider
+    
+    @classmethod
+    def reset_provider(cls):
+        """Reset provider (useful when config changes)."""
+        cls._provider = None
 
     @abstractmethod
     def run(self, context: dict) -> dict:
@@ -27,41 +65,22 @@ class BaseAgent(ABC):
     def generate_content(self, prompt: str, est_tokens: int = 2000, on_checkpoint=None) -> str:
         """
         Generates content from the LLM with TPM management.
-        Uses the new google.genai Client API.
+        Works with any configured provider (Gemini, Ollama, etc.)
         """
         self.limiter.check_and_wait(est_tokens, on_checkpoint=on_checkpoint)
         
-        max_retries = 5
-        base_delay = 2
-        
-        for attempt in range(max_retries):
-            try:
-                response = self.client.models.generate_content(
-                    model=self.model_name,
-                    contents=prompt
-                )
-                
-                # Track actual usage
-                try:
-                    usage = response.usage_metadata.prompt_token_count + response.usage_metadata.candidates_token_count
-                    self.limiter.add_usage(usage)
-                except:
-                    # Fallback usage estimation
-                    self.limiter.add_usage(len(prompt) // 4 + len(response.text) // 4)
-                
-                return response.text
-                
-            except Exception as e:
-                err_msg = str(e)
-                if "429" in err_msg or "ResourceExhausted" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
-                    delay = base_delay * (2 ** attempt)
-                    logger.warning(f"Quota exceeded. Retrying in {delay}s...")
-                    time.sleep(delay)
-                else:
-                    logger.error(f"LLM Error: {e}")
-                    raise e
-        
-        raise Exception("Max retries exceeded for Gemini API.")
+        try:
+            response_text = self.provider.generate(prompt, max_tokens=est_tokens * 2)
+            
+            # Track usage (estimate for non-Gemini providers)
+            estimated_usage = len(prompt) // 4 + len(response_text) // 4
+            self.limiter.add_usage(estimated_usage)
+            
+            return response_text
+            
+        except Exception as e:
+            logger.error(f"LLM Error ({self.provider.get_name()}): {e}")
+            raise
 
     def extract_json(self, text: str):
         """Surgically extracts JSON from LLM response."""

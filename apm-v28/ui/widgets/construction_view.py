@@ -11,6 +11,7 @@ class ConstructionTab(QWidget):
     run_requested = pyqtSignal()
     save_local_requested = pyqtSignal(str)  # path
     save_github_requested = pyqtSignal()
+    back_to_proposals = pyqtSignal()  # New signal for proposal swapping
 
     def __init__(self):
         super().__init__()
@@ -108,6 +109,27 @@ class ConstructionTab(QWidget):
         
         save_layout.addLayout(save_btns)
         post_layout.addWidget(save_section)
+        
+        # Option 3: Try Another Proposal
+        back_section = QFrame()
+        back_section.setStyleSheet("background-color: #1e293b; border: 1px solid #334155; border-radius: 6px;")
+        back_layout = QVBoxLayout(back_section)
+        back_layout.setContentsMargins(15, 15, 15, 15)
+        
+        back_title = QLabel("🔄 Try Another Proposal")
+        back_title.setStyleSheet("font-weight: bold; color: #f59e0b; font-size: 11pt; border: none;")
+        back_layout.addWidget(back_title)
+        
+        back_desc = QLabel("Go back and select a different project proposal to build.")
+        back_desc.setStyleSheet("color: #8b949e; font-size: 10pt; border: none;")
+        back_layout.addWidget(back_desc)
+        
+        self.back_btn = QPushButton("← Back to Proposals")
+        self.back_btn.setFixedHeight(40)
+        self.back_btn.clicked.connect(lambda: self.back_to_proposals.emit())
+        back_layout.addWidget(self.back_btn)
+        
+        post_layout.addWidget(back_section)
         
         layout.addWidget(self.post_build_frame)
 

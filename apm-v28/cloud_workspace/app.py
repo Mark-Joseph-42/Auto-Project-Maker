@@ -1,111 +1,99 @@
 # Streamlit code
 import streamlit as st
-import pandas as pd
 import numpy as np
-import json
+import pandas as pd
+import cv2
 
 try:
-    from engine import predict_risk, explain_prediction, create_demo_model
-    from data_loader import load_or_generate_sample_data
+    from engine import process_image, create_demo_model
+    from data_loader import load_or_generate_sample_data, preprocess_data
 except ImportError as e:
-    st.warning(f"Backend modules not found. Running in demo mode. Error: {e}")
-    create_demo_model = lambda: None  # Dummy function
-    predict_risk = lambda model, data: [0] * len(data)  # Dummy function
-    explain_prediction = lambda model, data: [0] * len(data) # Dummy function
-    load_or_generate_sample_data = lambda: pd.DataFrame({'loan_amount': [10000], 'credit_score': [700], 'income': [50000], 'debt_to_income_ratio': [0.3], 'loan_term': [36], 'default': [0]}) # Dummy function
+    st.warning(f"Failed to import backend modules: {e}. Running in demo mode.")
+    create_demo_model = lambda: type('DemoModel', (object,), {'predict': lambda x: [0.5]})()
+    process_image = lambda image, model: image  # Return original image in demo mode
+    load_or_generate_sample_data = lambda filepath: pd.DataFrame({'feature1': [1, 2, 3], 'feature2': [4, 5, 6], 'label': [0, 1, 0]})
+    preprocess_data = lambda data: data
 
 
 def main():
-    st.title("Explainable Credit Risk Assessment")
+    st.title("PrivacyGuard")
 
-    # --- Demo/Production Mode Indicator ---
-    try:
-        model = create_demo_model()
-        data = load_or_generate_sample_data()
-        mode = "Production"
-    except Exception as e:
-        st.warning("Running in Demo Mode. Backend unavailable.")
-        model = None
-        data = None
-        mode = "Demo"
+    # Sidebar for settings
+    with st.sidebar:
+        st.header("Settings")
+        demo_mode = st.checkbox("Enable Demo Mode", value=False)
+        st.markdown("## Column Mapping")
+        # Column mapping UI
+        feature1_col = st.selectbox("Feature 1 Column", options=load_or_generate_sample_data().columns)
+        feature2_col = st.selectbox("Feature 2 Column", options=load_or_generate_sample_data().columns)
+        label_col = st.selectbox("Label Column", options=load_or_generate_sample_data().columns)
 
-    st.sidebar.markdown(f"**Mode:** {mode}")
-
-    # --- How to Get Started ---
-    with st.sidebar.expander("How to Get Started"):
+    # "How to get started" expander
+    with st.expander("How to get started"):
         st.write(
             """
-            1.  Enter loan application data in the form below.
-            2.  Click 'Assess Risk'.
-            3.  Review the risk score, loan decision, and explanation.
+            1. Upload a video file or connect to a webcam.
+            2. The system will detect sensitive information (faces, text, etc.).
+            3. Detected regions will be obfuscated (blurred or masked).
+            4. The processed video will be displayed.
             """
         )
 
-    # --- Column Mapping UI ---
-    with st.sidebar.expander("Column Mapping"):
-        st.write("Map your data columns to the expected input features.")
-        column_mapping = {
-            "loan_amount": "Loan Amount",
-            "credit_score": "Credit Score",
-            "income": "Income",
-            "debt_to_income_ratio": "Debt-to-Income Ratio",
-            "loan_term": "Loan Term (months)",
-        }
-        st.write(json.dumps(column_mapping, indent=4))
+    # Data loading and preprocessing
+    try:
+        data = load_or_generate_sample_data()
+        preprocessed_data = preprocess_data(data)
+        st.write("Sample Data:")
+        st.dataframe(preprocessed_data)
+    except Exception as e:
+        st.warning(f"Failed to load or preprocess data: {e}. Using sample data.")
+        preprocessed_data = pd.DataFrame({'feature1': [1, 2, 3], 'feature2': [4, 5, 6], 'label': [0, 1, 0]})
+        st.write("Sample Data:")
+        st.dataframe(preprocessed_data)
 
-    # --- Input Form ---
-    st.header("Loan Application Data")
-    loan_amount = st.number_input("Loan Amount", min_value=1000, max_value=100000, value=10000)
-    credit_score = st.number_input("Credit Score", min_value=300, max_value=850, value=700)
-    income = st.number_input("Income", min_value=20000, max_value=150000, value=50000)
-    debt_to_income_ratio = st.number_input("Debt-to-Income Ratio", min_value=0.0, max_value=1.0, value=0.3)
-    loan_term = st.number_input("Loan Term (months)", min_value=12, max_value=60, value=36)
+    # Video input
+    video_file = st.file_uploader("Upload a video", type=["mp4", "avi", "mov"])
 
-    input_data = [[loan_amount, credit_score, income, debt_to_income_ratio, loan_term]]
+    if video_file is not None:
+        try:
+            # Read the video
+            cap = cv2.VideoCapture(video_file.name)
+            if not cap.isOpened():
+                st.error("Error opening video file.")
+                return
 
-    # --- Assess Risk Button ---
-    if st.button("Assess Risk"):
-        if model is None:
-            st.warning("Model not available. Showing demo prediction.")
-            prediction = [0]
-        else:
-            try:
-                prediction = predict_risk(model, input_data)
-                prediction = prediction if isinstance(prediction, (list, np.ndarray)) else [prediction]
-            except Exception as e:
-                st.error(f"Error during prediction: {e}")
-                prediction = [0]
+            # Get video properties
+            frame_width = int(cap.get(3))
+            frame_height = int(cap.get(4))
 
-        risk_score = prediction[0]
+            # Create a placeholder for the video
+            video_placeholder = st.empty()
 
-        # --- Risk Categorization ---
-        if risk_score == 0:
-            risk_category = "Low"
-            loan_decision = "Approve"
-        elif risk_score == 1:
-            risk_category = "High"
-            loan_decision = "Reject"
-        else:
-            risk_category = "Moderate"
-            loan_decision = "Review"
+            # Initialize the model
+            if not demo_mode:
+                model = create_demo_model()
+            else:
+                st.info("Running in demo mode. No actual object detection is performed.")
+                model = create_demo_model()
 
-        # --- Display Results ---
-        st.header("Risk Assessment Results")
-        st.write(f"Risk Score: {risk_score}")
-        st.write(f"Risk Category: {risk_category}")
-        st.write(f"Loan Decision: {loan_decision}")
+            while True:
+                ret, frame = cap.read()
+                if not ret:
+                    break
 
-        # --- Explanation ---
-        if model is None:
-            st.warning("Explanation not available in demo mode.")
-        else:
-            try:
-                explanation = explain_prediction(model, input_data)
-                explanation = explanation if isinstance(explanation, (list, np.ndarray)) else [explanation]
-                st.write("Explanation (SHAP Values):")
-                st.write(explanation)
-            except Exception as e:
-                st.error(f"Error during explanation: {e}")
+                # Process the frame
+                processed_frame = process_image(frame, model)
+
+                # Display the processed frame
+                video_placeholder.image(processed_frame, channels="BGR")
+
+            cap.release()
+
+        except Exception as e:
+            st.error(f"Error processing video: {e}")
+    else:
+        st.info("Please upload a video file.")
+
 
 if __name__ == "__main__":
     main()
