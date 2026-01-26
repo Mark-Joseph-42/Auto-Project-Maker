@@ -1,6 +1,0 @@
-# pip dependencies
-opencv-python
-tensorflow
-streamlit
-pytesseract
-Pillow

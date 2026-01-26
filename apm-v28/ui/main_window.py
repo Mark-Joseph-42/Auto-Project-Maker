@@ -130,7 +130,6 @@ class MainWindow(QMainWindow):
         self.construction_tab.run_requested.connect(self.launch_sandbox)
         self.construction_tab.save_local_requested.connect(self.save_project_locally)
         self.construction_tab.save_github_requested.connect(self.start_deploy)
-        self.construction_tab.back_to_proposals.connect(self.handle_back_to_proposals)
         self.history_tab.restore_requested.connect(self.handle_restore)
         self.sidebar.reset_btn.clicked.connect(self.handle_reset)
 
@@ -299,27 +298,6 @@ class MainWindow(QMainWindow):
                 os.remove(os.path.join(config.CHECKPOINT_DIR, f))
             self.update_history_list()
             self.statusBar().showMessage("Application reset.")
-
-    # ===== BACK TO PROPOSALS =====
-    @pyqtSlot()
-    def handle_back_to_proposals(self):
-        """Go back to proposals tab to try a different project."""
-        # Clear workspace for fresh build
-        self.assembly_line.file_manager.clear_workspace()
-        
-        # Reset construction tab state
-        self.construction_tab.hide_post_build_options()
-        self.construction_tab.build_btn.setEnabled(True)
-        self.construction_tab.log_output.clear()
-        self.construction_tab.project_label.setText("No project selected.")
-        
-        # Clear selected proposal
-        if hasattr(self, 'selected_proposal'):
-            del self.selected_proposal
-        
-        # Navigate to proposals tab
-        self.tabs.setCurrentIndex(1)
-        self.statusBar().showMessage("Select a different proposal to build.")
 
     # ===== UTILS =====
     def update_history_list(self):
