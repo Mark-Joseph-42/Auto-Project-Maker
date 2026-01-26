@@ -1,37 +1,31 @@
-# XAI Trading Dashboard
+# Project Documentation with Data Requirements
 
-## Project Overview
+## Explainable Credit Risk Assessment System
 
-This project aims to build an Explainable AI (XAI) Trading Dashboard that visualizes and explains the decision-making process of a Reinforcement Learning (RL) agent trained for financial trading. The agent utilizes a Proximal Policy Optimization (PPO) algorithm.  The dashboard will provide insights into *why* the agent makes specific trading decisions, enhancing trust and understanding.
+This project implements a credit risk assessment system with a focus on explainability.  It leverages machine learning models and SHAP values to provide insights into the factors driving loan decisions.
 
-## Data Requirements
+### Data Requirements
 
-*   **Trading Data:** Historical candlestick data (Open, High, Low, Close, Volume) for the target asset.  Data should be in a format easily readable by Pandas (e.g., CSV, Parquet).  Minimum 1 year of daily data is recommended for initial testing.
-*   **RL Agent Signals:**  The PPO agent must output the following signals at each time step:
-    *   **State:** The current market state representation used by the agent.
-    *   **Action:** The trading action taken by the agent (e.g., buy, sell, hold).
-    *   **Reward:** The reward received by the agent for the action.
-*   **Agent Model:** The trained PPO agent model (TensorFlow or PyTorch format).
+The system requires the following data sources:
 
-## Project Structure
+*   **Application data:** Applicant details, loan amount, loan purpose, etc. (CSV, JSON, Database)
+*   **Bureau reports:** Credit history, credit score, public records. (CSV, JSON, Database)
+*   **External reports:** Income verification, employment history. (CSV, JSON, Database)
+*   **Previous loan payment history:**  Historical loan performance data. (CSV, JSON, Database)
+*   **Credit card history:** Credit card usage and payment behavior. (CSV, JSON, Database)
 
-See `project_structure.json` for a detailed breakdown of the project's file organization.
+These data sources should ideally contain a unique applicant ID to facilitate merging.
 
-## Getting Started
+### Project Structure
+
+*   `main.py`: Main entry point of the application.
+*   `engine.py`: Contains the core logic for data preprocessing, model training, and risk assessment.
+*   `models/`: Directory to store trained models (LightGBM, XGBoost, Random Forest).
+*   `data/`: Directory for sample data (optional).
+*   `reports/`: Directory to store generated reports.
+*   `config.json`: Configuration file for settings like risk thresholds.
+
+### Running the Application
 
 1.  Install dependencies: `pip install -r requirements.txt`
-2.  Configure settings (see `settings.py` - to be created).
-3.  Run the application: `python main.py`
-4.  Access the dashboard in your web browser (default: http://127.0.0.1:5000/).
-
-## Technologies Used
-
-*   Python
-*   TensorFlow/PyTorch
-*   SHAP/LIME
-*   Flask
-*   React
-*   Matplotlib/Plotly
-*   Pandas
-*   NumPy
-*   Scikit-learn
+2.  Run the application: `streamlit run main.py`

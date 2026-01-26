@@ -6,6 +6,8 @@ import sys
 import subprocess
 import re
 import config
+from core.port_utils import find_available_port
+
 
 class SandboxSetupWorker(QThread):
     """Worker thread for non-blocking venv setup and dependency installation."""
@@ -96,7 +98,9 @@ class SandboxTab(QWidget):
         self.process = None
         self.setup_worker = None
         self.venv_path = os.path.join(config.WORKSPACE_DIR, ".venv")
+        self.current_port = config.SANDBOX_PORT
         self.setup_ui()
+
 
     def setup_ui(self):
         layout = QVBoxLayout(self)
@@ -156,10 +160,11 @@ class SandboxTab(QWidget):
         url_frame = QFrame()
         url_frame.setStyleSheet("background-color: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 10px;")
         url_layout = QHBoxLayout(url_frame)
-        self.url_label = QLabel("http://localhost:8502")
+        self.url_label = QLabel(f"http://localhost:{self.current_port}")
         self.url_label.setStyleSheet("color: #58a6ff; border: none; font-size: 10pt;")
         url_layout.addWidget(QLabel("Access URL:"))
         url_layout.addWidget(self.url_label)
+
         url_layout.addStretch()
         
         open_btn = QPushButton("Open in Browser")
@@ -206,7 +211,13 @@ class SandboxTab(QWidget):
         self.process.readyReadStandardError.connect(self._handle_stderr)
         self.process.finished.connect(self._on_finished)
         
-        self.process.start(python_exe, ["-m", "streamlit", "run", entry, "--server.port", "8502", "--server.headless", "true"])
+        # Find available port
+        self.current_port = find_available_port(config.SANDBOX_PORT)
+        self.url_label.setText(f"http://localhost:{self.current_port}")
+        self.append_log(f"Selected Port: {self.current_port}")
+        
+        self.process.start(python_exe, ["-m", "streamlit", "run", entry, "--server.port", str(self.current_port), "--server.headless", "true"])
+
         
         self.stop_btn.setEnabled(True)
         self.sandbox_started.emit()
@@ -249,4 +260,5 @@ class SandboxTab(QWidget):
 
     def open_in_browser(self):
         import webbrowser
-        webbrowser.open("http://localhost:8502")
+        webbrowser.open(f"http://localhost:{self.current_port}")
+
